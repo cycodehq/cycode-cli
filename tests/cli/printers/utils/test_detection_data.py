@@ -39,3 +39,21 @@ def test_get_detection_file_path_sast() -> None:
     detection = _make_detection(file_path='repo/src/app.py')
     result = get_detection_file_path(SAST_SCAN_TYPE, detection)
     assert result == Path('/repo/src/app.py')
+
+
+def test_get_detection_file_path_iac_restores_leading_slash() -> None:
+    detection = _make_detection(file_name='main.tf', file_path='repo/infra/main.tf')
+    result = get_detection_file_path(IAC_SCAN_TYPE, detection)
+    assert result == Path('/repo/infra/main.tf')
+
+
+def test_get_detection_file_path_sast_keeps_leading_slash() -> None:
+    detection = _make_detection(file_path='/repo/src/app.py')
+    result = get_detection_file_path(SAST_SCAN_TYPE, detection)
+    assert result == Path('/repo/src/app.py')
+
+
+def test_get_detection_file_path_iac_empty_path_stays_empty() -> None:
+    detection = _make_detection()
+    result = get_detection_file_path(IAC_SCAN_TYPE, detection)
+    assert result == Path('')
