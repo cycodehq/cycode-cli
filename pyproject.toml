@@ -53,7 +53,7 @@ pydantic = ">=2.11.5,<3.0.0"
 pathvalidate = ">=3.3.1,<4.0.0"
 tomli-w = ">=1.0.0,<2.0.0"
 tomli = {version = ">=2.0.0,<3.0.0", python = "<3.11"}
-anyio = ">=4.14.2,<5.0.0"
+anyio = ">=4.16.0,<5.0.0"
 
 [tool.poetry.group.test.dependencies]
 mock = ">=5.2.0,<5.3.0"
