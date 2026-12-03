@@ -27,7 +27,7 @@ from cycode.cli.apps.ai_guardrails.scan.handlers import (
 from cycode.cli.apps.ai_guardrails.scan.mcp_server_status import McpServerStatuses
 from cycode.cli.apps.ai_guardrails.scan.payload import AIHookPayload
 from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage
-from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason
+from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason, GuardrailFinding
 from cycode.cli.apps.ai_guardrails.scan.utils import MAX_VIOLATION_DETAIL_LINES, build_violation_summary
 from cycode.cli.models import Document, DocumentDetections, LocalScanResult
 from cycode.cyclient.models import Detection, McpServerAuthorizationStatus, McpServerStatus
@@ -91,6 +91,7 @@ def test_handle_before_submit_prompt_no_secrets(
     assert call_args.args[2] == AIHookOutcome.ALLOWED
     assert call_args.kwargs['scan_id'] == 'scan-id-123'
     assert call_args.kwargs['block_reason'] is None
+    assert call_args.kwargs['findings'] == []
 
 
 @patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_text_for_secrets')
@@ -112,6 +113,10 @@ def test_handle_before_submit_prompt_with_secrets_blocked(
     call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
     assert call_args.args[2] == AIHookOutcome.BLOCKED
     assert call_args.kwargs['block_reason'] == BlockReason.SECRETS_IN_PROMPT
+    assert call_args.kwargs['scan_id'] == 'scan-id-456'
+    assert call_args.kwargs['findings'] == [
+        GuardrailFinding(BlockReason.SECRETS_IN_PROMPT, AIHookOutcome.BLOCKED, 'scan-id-456')
+    ]
 
     # Several secrets: one command per finding, in the listed order
     mock_scan.return_value = ScanOutcome('Found 2 secrets', 'scan-id-457', GuardrailsMode.BLOCK, ('sha-aaa', 'sha-bbb'))
@@ -140,6 +145,10 @@ def test_handle_before_submit_prompt_with_secrets_warned(
     mock_ctx.obj['ai_security_client'].create_event.assert_called_once()
     call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
     assert call_args.args[2] == AIHookOutcome.WARNED
+    assert call_args.kwargs['block_reason'] == BlockReason.SECRETS_IN_PROMPT
+    assert call_args.kwargs['findings'] == [
+        GuardrailFinding(BlockReason.SECRETS_IN_PROMPT, AIHookOutcome.WARNED, 'scan-id-789')
+    ]
 
 
 @patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_text_for_secrets')
@@ -303,7 +312,7 @@ def test_handle_before_read_file_scan_disabled(
 def test_handle_before_read_file_sensitive_path_warn_mode_scans_content(
     mock_scan: MagicMock, mock_is_denied: MagicMock, mock_ctx: MagicMock, default_policy: dict[str, Any]
 ) -> None:
-    """Test that sensitive path in warn mode still scans file content and emits two events."""
+    """Test that sensitive path in warn mode still scans file content and reports one event."""
     mock_is_denied.return_value = True
     mock_scan.return_value = ScanOutcome(scan_id='scan-id-123')
     default_policy['file_read']['path_action'] = 'warn'
@@ -320,13 +329,12 @@ def test_handle_before_read_file_sensitive_path_warn_mode_scans_content(
     assert result.event_type == AiHookEventType.FILE_READ
     assert '.env' in result.user_message
 
-    assert mock_ctx.obj['ai_security_client'].create_event.call_count == 2
-    first_event = mock_ctx.obj['ai_security_client'].create_event.call_args_list[0]
-    assert first_event.args[2] == AIHookOutcome.WARNED
-    assert first_event.kwargs['block_reason'] == BlockReason.SENSITIVE_PATH
-    second_event = mock_ctx.obj['ai_security_client'].create_event.call_args_list[1]
-    assert second_event.args[2] == AIHookOutcome.ALLOWED
-    assert second_event.kwargs['block_reason'] is None
+    mock_ctx.obj['ai_security_client'].create_event.assert_called_once()
+    call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
+    assert call_args.args[2] == AIHookOutcome.WARNED
+    assert call_args.kwargs['block_reason'] == BlockReason.SENSITIVE_PATH
+    assert call_args.kwargs['scan_id'] == 'scan-id-123'
+    assert call_args.kwargs['findings'] == [GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.WARNED)]
 
 
 @patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
@@ -334,7 +342,7 @@ def test_handle_before_read_file_sensitive_path_warn_mode_scans_content(
 def test_handle_before_read_file_sensitive_path_warn_mode_with_secrets(
     mock_scan: MagicMock, mock_is_denied: MagicMock, mock_ctx: MagicMock, default_policy: dict[str, Any]
 ) -> None:
-    """Test that sensitive path in warn mode reports secrets and emits two events."""
+    """Test that a sensitive path with a secret in it, both in warn mode, is one event with two findings."""
     mock_is_denied.return_value = True
     mock_scan.return_value = ScanOutcome('Found 1 secret: API key', 'scan-id-456', GuardrailsMode.REPORT)
     default_policy['file_read']['path_action'] = 'warn'
@@ -352,13 +360,76 @@ def test_handle_before_read_file_sensitive_path_warn_mode_with_secrets(
     assert result.event_type == AiHookEventType.FILE_READ
     assert '.env' in result.user_message
 
-    assert mock_ctx.obj['ai_security_client'].create_event.call_count == 2
-    first_event = mock_ctx.obj['ai_security_client'].create_event.call_args_list[0]
-    assert first_event.args[2] == AIHookOutcome.WARNED
-    assert first_event.kwargs['block_reason'] == BlockReason.SENSITIVE_PATH
-    second_event = mock_ctx.obj['ai_security_client'].create_event.call_args_list[1]
-    assert second_event.args[2] == AIHookOutcome.WARNED
-    assert second_event.kwargs['block_reason'] == BlockReason.SECRETS_IN_FILE
+    mock_ctx.obj['ai_security_client'].create_event.assert_called_once()
+    call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
+    # Both warned, so the event's own fields describe the first finding
+    assert call_args.args[2] == AIHookOutcome.WARNED
+    assert call_args.kwargs['block_reason'] == BlockReason.SENSITIVE_PATH
+    assert call_args.kwargs['findings'] == [
+        GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.WARNED),
+        GuardrailFinding(BlockReason.SECRETS_IN_FILE, AIHookOutcome.WARNED, 'scan-id-456'),
+    ]
+
+
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_path_for_secrets')
+def test_handle_before_read_file_sensitive_path_warn_mode_with_blocked_secret(
+    mock_scan: MagicMock, mock_is_denied: MagicMock, mock_ctx: MagicMock, default_policy: dict[str, Any]
+) -> None:
+    """The blocked secret is what the event's own fields describe; the warned path stays a finding."""
+    mock_is_denied.return_value = True
+    mock_scan.return_value = ScanOutcome('Found 1 secret: API key', 'scan-id-456', GuardrailsMode.BLOCK)
+    default_policy['file_read']['path_action'] = 'warn'
+    payload = AIHookPayload(event_name='FileRead', ide_provider='cursor', file_path='/path/to/.env')
+
+    result = handle_before_read_file(mock_ctx, payload, default_policy)
+
+    assert result.action == DecisionAction.DENY
+    mock_ctx.obj['ai_security_client'].create_event.assert_called_once()
+    call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
+    assert call_args.args[2] == AIHookOutcome.BLOCKED
+    assert call_args.kwargs['block_reason'] == BlockReason.SECRETS_IN_FILE
+    assert call_args.kwargs['scan_id'] == 'scan-id-456'
+    assert call_args.kwargs['findings'] == [
+        GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.WARNED),
+        GuardrailFinding(BlockReason.SECRETS_IN_FILE, AIHookOutcome.BLOCKED, 'scan-id-456'),
+    ]
+
+
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_path_for_secrets')
+def test_handle_before_read_file_sensitive_path_block_mode_does_not_scan(
+    mock_scan: MagicMock, mock_is_denied: MagicMock, mock_ctx: MagicMock, default_policy: dict[str, Any]
+) -> None:
+    """A blocked path is not read, so the path is the event's only finding."""
+    mock_is_denied.return_value = True
+    payload = AIHookPayload(event_name='FileRead', ide_provider='cursor', file_path='/path/to/.env')
+
+    handle_before_read_file(mock_ctx, payload, default_policy)
+
+    mock_scan.assert_not_called()
+    call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
+    assert call_args.kwargs['findings'] == [GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.BLOCKED)]
+
+
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_path_for_secrets')
+def test_handle_before_read_file_scan_failure_keeps_the_path_finding(
+    mock_scan: MagicMock, mock_is_denied: MagicMock, mock_ctx: MagicMock, default_policy: dict[str, Any]
+) -> None:
+    mock_is_denied.return_value = True
+    mock_scan.side_effect = RuntimeError('Scan failed')
+    default_policy['file_read']['path_action'] = 'warn'
+    payload = AIHookPayload(event_name='FileRead', ide_provider='cursor', file_path='/path/to/.env')
+
+    with pytest.raises(RuntimeError):
+        handle_before_read_file(mock_ctx, payload, default_policy)
+
+    mock_ctx.obj['ai_security_client'].create_event.assert_called_once()
+    call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
+    assert call_args.args[2] == AIHookOutcome.ALLOWED
+    assert call_args.kwargs['block_reason'] == BlockReason.SCAN_FAILURE
+    assert call_args.kwargs['findings'] == [GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.WARNED)]
 
 
 @patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
@@ -943,6 +1014,10 @@ def test_unauthorized_mcp_server_report_then_secret_block_takes_over(
     assert result.action == DecisionAction.DENY
     assert 'Found 1 secret: token' in result.user_message
     assert _reported_event(mock_ctx) == (AIHookOutcome.BLOCKED, BlockReason.SECRETS_IN_MCP_ARGS)
+    assert mock_ctx.obj['ai_security_client'].create_event.call_args.kwargs['findings'] == [
+        GuardrailFinding(BlockReason.UNAUTHORIZED_MCP_SERVER, AIHookOutcome.WARNED),
+        GuardrailFinding(BlockReason.SECRETS_IN_MCP_ARGS, AIHookOutcome.BLOCKED, 'scan-1'),
+    ]
 
 
 @pytest.mark.parametrize(

@@ -186,7 +186,7 @@ def session_start_command(
 
     # Create conversation
     try:
-        ai_client.create_conversation(session_payload)
+        ai_client.create_conversation(session_payload, serial_number=get_serial_number())
     except Exception as e:
         logger.debug('Failed to create conversation during session start', exc_info=e)
 
