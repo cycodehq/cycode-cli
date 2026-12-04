@@ -33,6 +33,8 @@ from cycode.cli.apps.ai_guardrails.scan.types import (
     AiHookEventType,
     AIHookOutcome,
     BlockReason,
+    GuardrailFinding,
+    get_primary_finding,
 )
 from cycode.cli.apps.ai_guardrails.scan.utils import build_violation_summary, is_denied_path, truncate_utf8
 from cycode.cli.apps.scan.code_scanner import _get_scan_documents_thread_func
@@ -114,19 +116,53 @@ def _parse_verdict(verdict: str | None) -> GuardrailsMode | None:
         return None
 
 
+def _create_event(
+    ctx: typer.Context,
+    payload: AIHookPayload,
+    event_type: AiHookEventType,
+    policy: dict,
+    findings: list[GuardrailFinding],
+    scan_id: str | None = None,
+    error: Exception | None = None,
+    file_path: str | None = None,
+) -> None:
+    """Report the hook event once, with every guardrail that matched it.
+
+    The event's own outcome and reason describe its primary finding, or the failure that ended it.
+    """
+    primary = get_primary_finding(findings)
+    outcome = primary.outcome if primary else AIHookOutcome.ALLOWED
+    block_reason = primary.guardrail if primary else None
+    error_message = None
+    if error is not None:
+        outcome = (
+            AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
+        )
+        block_reason = BlockReason.SCAN_FAILURE
+        error_message = str(error)
+
+    ctx.obj['ai_security_client'].create_event(
+        payload,
+        event_type,
+        outcome,
+        scan_id=scan_id,
+        block_reason=block_reason,
+        error_message=error_message,
+        file_path=file_path,
+        findings=findings,
+    )
+
+
 def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, policy: dict) -> HookDecision:
     """Scan prompt text, and the images attached to it, for secrets before it's sent to the AI model."""
-    ai_client = ctx.obj['ai_security_client']
-
     prompt = payload.prompt or ''
     max_bytes = get_policy_value(policy, 'secrets', 'max_bytes', default=200000)
     timeout_ms = get_policy_value(policy, 'secrets', 'timeout_ms', default=30000)
     clipped = truncate_utf8(prompt, max_bytes)
 
     scan_id = None
-    block_reason = None
-    outcome = AIHookOutcome.ALLOWED
-    error_message = None
+    findings: list[GuardrailFinding] = []
+    error = None
 
     try:
         scan_outcome = _scan_text_for_secrets(
@@ -135,80 +171,57 @@ def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, poli
         scan_id = scan_outcome.scan_id
 
         if scan_outcome.violation_summary:
-            block_reason = SECRETS_BLOCK_REASON_BY_EVENT_TYPE[AiHookEventType.PROMPT]
+            guardrail = SECRETS_BLOCK_REASON_BY_EVENT_TYPE[AiHookEventType.PROMPT]
             if scan_outcome.verdict == GuardrailsMode.BLOCK:
-                outcome = AIHookOutcome.BLOCKED
+                findings.append(GuardrailFinding(guardrail, AIHookOutcome.BLOCKED, scan_id))
                 secrets = ngettext('secret', 'secrets', len(scan_outcome.shas))
                 user_message = f'{scan_outcome.violation_summary}\nRemove the {secrets} and resend.'
                 if scan_outcome.shas:
                     user_message += f'\n{_false_positive_user_hint(scan_outcome.shas)}'
                 return HookDecision.deny(AiHookEventType.PROMPT, user_message)
-            outcome = AIHookOutcome.WARNED
+            findings.append(GuardrailFinding(guardrail, AIHookOutcome.WARNED, scan_id))
         return HookDecision.allow(AiHookEventType.PROMPT)
     except Exception as e:
-        outcome = (
-            AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
-        )
-        block_reason = BlockReason.SCAN_FAILURE
-        error_message = str(e)
+        error = e
         raise
     finally:
-        ai_client.create_event(
-            payload,
-            AiHookEventType.PROMPT,
-            outcome,
-            scan_id=scan_id,
-            block_reason=block_reason,
-            error_message=error_message,
-        )
+        _create_event(ctx, payload, AiHookEventType.PROMPT, policy, findings, scan_id=scan_id, error=error)
 
 
 def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: dict) -> HookDecision:
-    """Block sensitive paths and scan file content for secrets."""
-    ai_client = ctx.obj['ai_security_client']
+    """Block sensitive paths and scan file content for secrets.
 
+    Each guardrail that matches is its own finding. A path blocked as sensitive is not read, so its content is
+    not scanned.
+    """
     file_read_config = get_policy_value(policy, 'file_read', default={})
     file_path = payload.file_path or ''
     path_mode = get_effective_mode(file_read_config, action_key='path_action')
 
     scan_id = None
-    block_reason = None
-    outcome = AIHookOutcome.ALLOWED
-    error_message = None
+    findings: list[GuardrailFinding] = []
+    error = None
 
     try:
         is_sensitive_path = is_denied_path(file_path, policy)
         if is_sensitive_path:
-            block_reason = BlockReason.SENSITIVE_PATH
             if path_mode == GuardrailsMode.BLOCK:
-                outcome = AIHookOutcome.BLOCKED
+                findings.append(GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.BLOCKED))
                 user_message = f'Cycode blocked sending {file_path} to the AI (sensitive path policy).'
                 return HookDecision.deny(
                     AiHookEventType.FILE_READ,
                     user_message,
                     'This file path is classified as sensitive; do not read/send it to the model.',
                 )
-            # Warn mode: if content scan is enabled, emit a separate event for the
-            # sensitive path so the finally block can independently track the scan result.
-            outcome = AIHookOutcome.WARNED
-            if get_policy_value(file_read_config, 'scan_content', default=True):
-                ai_client.create_event(
-                    payload,
-                    AiHookEventType.FILE_READ,
-                    outcome,
-                    block_reason=BlockReason.SENSITIVE_PATH,
-                    file_path=payload.file_path,
-                )
-                block_reason = None
-                outcome = AIHookOutcome.ALLOWED
+            findings.append(GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.WARNED))
 
         if get_policy_value(file_read_config, 'scan_content', default=True):
             scan_outcome = _scan_path_for_secrets(ctx, file_path, policy, payload=payload)
             scan_id = scan_outcome.scan_id
             if scan_outcome.violation_summary:
-                block_reason = SECRETS_BLOCK_REASON_BY_EVENT_TYPE[AiHookEventType.FILE_READ]
+                guardrail = SECRETS_BLOCK_REASON_BY_EVENT_TYPE[AiHookEventType.FILE_READ]
                 if scan_outcome.verdict == GuardrailsMode.BLOCK:
-                    outcome = AIHookOutcome.BLOCKED
+                    findings.append(GuardrailFinding(guardrail, AIHookOutcome.BLOCKED, scan_id))
                     user_message = (
                         f'Cycode blocked reading {file_path} because it contains a secret.\n'
                         f'{scan_outcome.violation_summary}'
@@ -216,7 +229,7 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
                     return HookDecision.deny(
                         AiHookEventType.FILE_READ, user_message, _false_positive_agent_hint(scan_outcome.shas)
                     )
-                outcome = AIHookOutcome.WARNED
+                findings.append(GuardrailFinding(guardrail, AIHookOutcome.WARNED, scan_id))
                 user_message = f'Cycode detected secrets in {file_path}.\n{scan_outcome.violation_summary}'
                 return HookDecision.ask(
                     AiHookEventType.FILE_READ,
@@ -234,20 +247,17 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
 
         return HookDecision.allow(AiHookEventType.FILE_READ)
     except Exception as e:
-        outcome = (
-            AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
-        )
-        block_reason = BlockReason.SCAN_FAILURE
-        error_message = str(e)
+        error = e
         raise
     finally:
-        ai_client.create_event(
+        _create_event(
+            ctx,
             payload,
             AiHookEventType.FILE_READ,
-            outcome,
+            policy,
+            findings,
             scan_id=scan_id,
-            block_reason=block_reason,
-            error_message=error_message,
+            error=error,
             file_path=payload.file_path,
         )
 
@@ -287,28 +297,24 @@ def _handle_arg_scan(
 ) -> HookDecision:
     """Shared scan + decision flow for MCP_EXECUTION and COMMAND_EXEC events.
 
-    A Report-mode pre-scan finding still scans, and a secret found then takes over the response.
+    A Report-mode pre-scan finding still scans; a secret found then is a second finding and takes over the response.
     """
-    ai_client = ctx.obj['ai_security_client']
-
     max_bytes = get_policy_value(policy, 'secrets', 'max_bytes', default=200000)
     timeout_ms = get_policy_value(policy, 'secrets', 'timeout_ms', default=30000)
     clipped = truncate_utf8(scan_text, max_bytes)
 
     scan_id = None
-    block_reason = None
-    outcome = AIHookOutcome.ALLOWED
-    error_message = None
+    findings: list[GuardrailFinding] = []
+    error = None
 
     try:
         if pre_scan_finding is not None:
-            block_reason = pre_scan_finding.block_reason
             if pre_scan_finding.mode == GuardrailsMode.BLOCK:
-                outcome = AIHookOutcome.BLOCKED
+                findings.append(GuardrailFinding(pre_scan_finding.block_reason, AIHookOutcome.BLOCKED))
                 return HookDecision.deny(
                     feature.event_type, pre_scan_finding.deny_message, pre_scan_finding.deny_agent_message
                 )
-            outcome = AIHookOutcome.WARNED
+            findings.append(GuardrailFinding(pre_scan_finding.block_reason, AIHookOutcome.WARNED))
 
         if not feature.scan_enabled:
             return HookDecision.allow(feature.event_type)
@@ -322,15 +328,15 @@ def _handle_arg_scan(
         )
         scan_id = scan_outcome.scan_id
         if scan_outcome.violation_summary:
-            block_reason = SECRETS_BLOCK_REASON_BY_EVENT_TYPE[feature.event_type]
+            guardrail = SECRETS_BLOCK_REASON_BY_EVENT_TYPE[feature.event_type]
             if scan_outcome.verdict == GuardrailsMode.BLOCK:
-                outcome = AIHookOutcome.BLOCKED
+                findings.append(GuardrailFinding(guardrail, AIHookOutcome.BLOCKED, scan_id))
                 return HookDecision.deny(
                     feature.event_type,
                     feature.deny_message(scan_outcome.violation_summary),
                     f'{feature.deny_agent_message} {_false_positive_agent_hint(scan_outcome.shas)}',
                 )
-            outcome = AIHookOutcome.WARNED
+            findings.append(GuardrailFinding(guardrail, AIHookOutcome.WARNED, scan_id))
             return HookDecision.ask(
                 feature.event_type,
                 feature.ask_message(scan_outcome.violation_summary),
@@ -339,21 +345,10 @@ def _handle_arg_scan(
 
         return HookDecision.allow(feature.event_type)
     except Exception as e:
-        outcome = (
-            AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
-        )
-        block_reason = BlockReason.SCAN_FAILURE
-        error_message = str(e)
+        error = e
         raise
     finally:
-        ai_client.create_event(
-            payload,
-            feature.event_type,
-            outcome,
-            scan_id=scan_id,
-            block_reason=block_reason,
-            error_message=error_message,
-        )
+        _create_event(ctx, payload, feature.event_type, policy, findings, scan_id=scan_id, error=error)
 
 
 def _check_mcp_server_authorization(payload: AIHookPayload, policy: dict) -> _PreScanFinding | None:

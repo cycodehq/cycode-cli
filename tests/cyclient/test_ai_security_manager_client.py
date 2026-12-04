@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from cycode.cli.apps.ai_guardrails.scan.payload import AIHookPayload
-from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome
+from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason, GuardrailFinding
 from cycode.cyclient.ai_security_manager_client import AISecurityManagerClient
 from cycode.cyclient.models import McpServerAuthorizationStatus, McpServerStatus
 
@@ -79,6 +79,76 @@ def test_create_event_without_a_conversation_posts_nothing() -> None:
     client.create_event(AIHookPayload(event_name='Prompt'), AiHookEventType.PROMPT, AIHookOutcome.ALLOWED)
 
     http_client.post.assert_not_called()
+
+
+def test_create_event_without_findings_keeps_the_body_as_before() -> None:
+    client, http_client = _build_client()
+
+    client.create_event(
+        AIHookPayload(event_name='Prompt', conversation_id='conv-1'), AiHookEventType.PROMPT, AIHookOutcome.ALLOWED
+    )
+
+    assert 'findings' not in _posted_body(http_client)
+
+
+def test_create_event_reports_one_finding() -> None:
+    client, http_client = _build_client()
+
+    client.create_event(
+        AIHookPayload(event_name='Prompt', conversation_id='conv-1'),
+        AiHookEventType.PROMPT,
+        AIHookOutcome.BLOCKED,
+        scan_id='scan-1',
+        block_reason=BlockReason.SECRETS_IN_PROMPT,
+        findings=[GuardrailFinding(BlockReason.SECRETS_IN_PROMPT, AIHookOutcome.BLOCKED, 'scan-1')],
+    )
+
+    body = _posted_body(http_client)
+    assert body['findings'] == [{'guardrail': 'secrets_in_prompt', 'outcome': 'blocked', 'cli_scan_id': 'scan-1'}]
+    assert (body['outcome'], body['block_reason'], body['cli_scan_id']) == ('blocked', 'secrets_in_prompt', 'scan-1')
+
+
+def test_create_event_reports_two_findings_and_leaves_out_an_absent_scan_id() -> None:
+    client, http_client = _build_client()
+
+    client.create_event(
+        AIHookPayload(event_name='FileRead', conversation_id='conv-1'),
+        AiHookEventType.FILE_READ,
+        AIHookOutcome.BLOCKED,
+        scan_id='scan-1',
+        block_reason=BlockReason.SECRETS_IN_FILE,
+        file_path='/repo/.env',
+        findings=[
+            GuardrailFinding(BlockReason.SENSITIVE_PATH, AIHookOutcome.WARNED),
+            GuardrailFinding(BlockReason.SECRETS_IN_FILE, AIHookOutcome.BLOCKED, 'scan-1'),
+        ],
+    )
+
+    body = _posted_body(http_client)
+    assert body['findings'] == [
+        {'guardrail': 'sensitive_path', 'outcome': 'warned'},
+        {'guardrail': 'secrets_in_file', 'outcome': 'blocked', 'cli_scan_id': 'scan-1'},
+    ]
+    assert (body['outcome'], body['block_reason'], body['cli_scan_id']) == ('blocked', 'secrets_in_file', 'scan-1')
+
+
+def test_create_conversation_reports_the_serial_number() -> None:
+    client, http_client = _build_client()
+
+    client.create_conversation(AIHookPayload(event_name='Prompt', conversation_id='conv-1'), serial_number='C02ABC')
+
+    assert _posted_body(http_client)['serial_number'] == 'C02ABC'
+
+
+@pytest.mark.parametrize('serial_number', [None, ''])
+def test_create_conversation_leaves_out_an_unknown_serial_number(serial_number: str | None) -> None:
+    client, http_client = _build_client()
+
+    client.create_conversation(
+        AIHookPayload(event_name='Prompt', conversation_id='conv-1'), serial_number=serial_number
+    )
+
+    assert 'serial_number' not in _posted_body(http_client)
 
 
 def test_report_session_context_returns_the_mcp_server_statuses() -> None:

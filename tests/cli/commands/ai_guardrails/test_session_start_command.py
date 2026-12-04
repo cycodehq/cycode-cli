@@ -230,6 +230,29 @@ def test_cursor_creates_conversation(
     assert call_payload.ide_provider == 'cursor'
 
 
+@pytest.mark.parametrize('serial_number', ['C02ABC', None])
+@patch.object(_session_start_mod, 'get_ai_security_manager_client')
+@patch.object(_session_start_mod, 'get_authorization_info')
+def test_conversation_carries_the_serial_number_the_session_context_reports(
+    mock_get_auth: MagicMock,
+    mock_get_client: MagicMock,
+    serial_number: str | None,
+    mock_ctx: MagicMock,
+) -> None:
+    mock_get_auth.return_value = MagicMock()
+    mock_ai_client = MagicMock()
+    mock_get_client.return_value = mock_ai_client
+
+    with (
+        patch.object(_session_start_mod, 'get_serial_number', return_value=serial_number),
+        patch('sys.stdin', new=StringIO(json.dumps({'conversation_id': 'conv-456'}))),
+    ):
+        session_start_command(mock_ctx, ide='cursor')
+
+    assert mock_ai_client.create_conversation.call_args.kwargs['serial_number'] == serial_number
+    assert mock_ai_client.report_session_context.call_args.kwargs['serial_number'] == serial_number
+
+
 @patch.object(_claude_mod, 'load_claude_config')
 @patch.object(_session_start_mod, 'get_ai_security_manager_client')
 @patch.object(_session_start_mod, 'get_authorization_info')
