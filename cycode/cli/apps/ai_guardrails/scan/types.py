@@ -6,8 +6,6 @@ here.
 """
 
 import sys
-from collections.abc import Sequence
-from typing import NamedTuple
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -53,19 +51,3 @@ SECRETS_BLOCK_REASON_BY_EVENT_TYPE: dict[AiHookEventType, BlockReason] = {
     AiHookEventType.FILE_READ: BlockReason.SECRETS_IN_FILE,
     AiHookEventType.MCP_EXECUTION: BlockReason.SECRETS_IN_MCP_ARGS,
 }
-
-
-class GuardrailFinding(NamedTuple):
-    """One guardrail that matched a hook event."""
-
-    guardrail: BlockReason
-    outcome: AIHookOutcome
-    scan_id: str | None = None
-
-
-def get_primary_finding(findings: Sequence[GuardrailFinding]) -> GuardrailFinding | None:
-    """The finding an event's single-valued fields describe: the first blocked one, else the first."""
-    for finding in findings:
-        if finding.outcome == AIHookOutcome.BLOCKED:
-            return finding
-    return findings[0] if findings else None

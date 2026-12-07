@@ -8,10 +8,8 @@ from cycode.cyclient.logger import logger
 from cycode.cyclient.models import SessionContextResponse, SessionContextResponseSchema
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from cycode.cli.apps.ai_guardrails.scan.payload import AIHookPayload
-    from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason, GuardrailFinding
+    from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason
     from cycode.cyclient.ai_security_manager_service_config import AISecurityManagerServiceConfigBase
 
 
@@ -71,13 +69,8 @@ class AISecurityManagerClient:
         block_reason: 'BlockReason | None' = None,
         error_message: str | None = None,
         file_path: str | None = None,
-        findings: 'Sequence[GuardrailFinding] | None' = None,
     ) -> None:
-        """Create an AI hook event from hook payload.
-
-        ``findings`` lists every guardrail that matched; ``outcome``, ``block_reason`` and ``scan_id`` still
-        describe the event as a whole, for a server that reads only those.
-        """
+        """Create an AI hook event from hook payload."""
         conversation_id = payload.conversation_id
         if not conversation_id:
             logger.debug('No conversation ID available, skipping event creation')
@@ -97,21 +90,12 @@ class AISecurityManagerClient:
             'error_message': error_message,
             'file_path': file_path,
         }
-        if findings is not None:
-            body['findings'] = [self._build_finding(finding) for finding in findings]
 
         try:
             self.client.post(self._build_endpoint_path(self._EVENTS_PATH), body=body)
         except Exception as e:
             logger.debug('Failed to create AI hook event', exc_info=e)
             # Don't fail the hook if tracking fails
-
-    @staticmethod
-    def _build_finding(finding: 'GuardrailFinding') -> dict:
-        body = {'guardrail': finding.guardrail, 'outcome': finding.outcome}
-        if finding.scan_id:
-            body['cli_scan_id'] = finding.scan_id
-        return body
 
     def get_resolved_guardrails(self) -> dict | None:
         """Fetch the tenant's resolved guardrail config (per-agent modes + sensitive-path globs)."""
