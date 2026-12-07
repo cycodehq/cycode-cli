@@ -32,8 +32,8 @@ class AISecurityManagerClient:
             return f'{service_name}/{path}'
         return path
 
-    def create_conversation(self, payload: 'AIHookPayload') -> str | None:
-        """Creates an AI conversation from hook payload."""
+    def create_conversation(self, payload: 'AIHookPayload', serial_number: str | None = None) -> str | None:
+        """Creates an AI conversation from hook payload. An unknown serial number is left out of the request."""
         conversation_id = payload.conversation_id
         if not conversation_id:
             return None
@@ -46,6 +46,8 @@ class AISecurityManagerClient:
             'ide_version': payload.ide_version,
             'source': payload.source,
         }
+        if serial_number:
+            body['serial_number'] = serial_number
 
         try:
             self.client.post(self._build_endpoint_path(self._CONVERSATIONS_PATH), body=body)

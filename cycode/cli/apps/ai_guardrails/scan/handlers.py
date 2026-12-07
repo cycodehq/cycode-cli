@@ -12,8 +12,9 @@ import json
 import os
 import sys
 import threading
+import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from gettext import ngettext
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -190,10 +191,11 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
                 )
             # Warn mode: if content scan is enabled, emit a separate event for the
             # sensitive path so the finally block can independently track the scan result.
+            # It gets its own id: the scan's event keeps the payload's, which the scan records.
             outcome = AIHookOutcome.WARNED
             if get_policy_value(file_read_config, 'scan_content', default=True):
                 ai_client.create_event(
-                    payload,
+                    replace(payload, hook_event_id=str(uuid.uuid4())),
                     AiHookEventType.FILE_READ,
                     outcome,
                     block_reason=BlockReason.SENSITIVE_PATH,

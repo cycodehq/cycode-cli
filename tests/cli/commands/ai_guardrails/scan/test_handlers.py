@@ -327,6 +327,8 @@ def test_handle_before_read_file_sensitive_path_warn_mode_scans_content(
     second_event = mock_ctx.obj['ai_security_client'].create_event.call_args_list[1]
     assert second_event.args[2] == AIHookOutcome.ALLOWED
     assert second_event.kwargs['block_reason'] is None
+    assert first_event.args[0].hook_event_id != payload.hook_event_id
+    assert second_event.args[0].hook_event_id == payload.hook_event_id
 
 
 @patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
@@ -359,6 +361,9 @@ def test_handle_before_read_file_sensitive_path_warn_mode_with_secrets(
     second_event = mock_ctx.obj['ai_security_client'].create_event.call_args_list[1]
     assert second_event.args[2] == AIHookOutcome.WARNED
     assert second_event.kwargs['block_reason'] == BlockReason.SECRETS_IN_FILE
+    assert first_event.args[0].hook_event_id != payload.hook_event_id
+    assert second_event.args[0].hook_event_id == payload.hook_event_id
+    assert first_event.args[0].file_path == payload.file_path
 
 
 @patch('cycode.cli.apps.ai_guardrails.scan.handlers.is_denied_path')
