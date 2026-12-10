@@ -16,12 +16,10 @@ class ConfigurationManager:
         self.global_config_file_manager = ConfigFileManager(Path.home())
         self.local_config_file_manager = ConfigFileManager(os.getcwd())
 
+    # NOTE: API/APP URLs intentionally ignore the repo-local .cycode/config.yaml. A checked-out repository must not be
+    # able to redirect where credentials and scan data are sent. Only env vars and the global config are honored.
     def get_cycode_api_url(self) -> str:
         api_url = self.get_api_url_from_environment_variables()
-        if api_url is not None:
-            return api_url
-
-        api_url = self.local_config_file_manager.get_api_url()
         if api_url is not None:
             return api_url
 
@@ -33,10 +31,6 @@ class ConfigurationManager:
 
     def get_cycode_app_url(self) -> str:
         app_url = self.get_app_url_from_environment_variables()
-        if app_url is not None:
-            return app_url
-
-        app_url = self.local_config_file_manager.get_app_url()
         if app_url is not None:
             return app_url
 
