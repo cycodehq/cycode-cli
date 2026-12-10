@@ -1520,9 +1520,6 @@ For example: `cycode ignore -g --by-value test-value`.
 It is incredibly important to place the `.cycode` folder and run CLI from the same place.
 You should double-check it when working with different environments like CI/CD (GitHub Actions, Jenkins, etc.).
 
-> [!NOTE]
-> For security, the repo-level `.cycode/config.yaml` is only used for ignore rules and scan settings. `cycode_api_url` and `cycode_app_url` are read only from the `CYCODE_API_URL`/`CYCODE_APP_URL` environment variables or the global `~/.cycode/config.yaml` (set via `cycode configure`); values in a repo-level config are ignored.
-
 You can commit the `.cycode` folder to the root of your repository. In this scenario, you must run CLI scans from the repository root. If that doesn't fit your requirements, you could temporarily copy the `.cycode` folder to wherever you want and perform a CLI scan from this folder.
 
 #### Structure ignoring rules in the config

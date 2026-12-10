@@ -11,7 +11,6 @@ if TYPE_CHECKING:
 we check for base url in the following order:
 1. environment vars
 2. global file config
-The repo-local .cycode/config.yaml is intentionally ignored (security: a repo must not redirect credentials).
 """
 ENV_VARS_BASE_URL_VALUE = 'url_from_env_vars'
 LOCAL_CONFIG_FILE_BASE_URL_VALUE = 'url_from_local_config_file'
