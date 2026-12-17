@@ -17,10 +17,9 @@ from cycode.cli.apps.ai_guardrails.ides.base import HookDecision
 from cycode.cli.apps.ai_guardrails.ides.copilot import Copilot
 from cycode.cli.apps.ai_guardrails.scan.guardrail_config import GuardrailConfig
 from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage, get_prompt_marks_path
-from cycode.cli.apps.ai_guardrails.scan.scan_command import _initialize_clients, scan_command
+from cycode.cli.apps.ai_guardrails.scan.scan_command import scan_command
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType
 from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
-from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from tests.cli.commands.ai_guardrails.scan.conftest import platform_config, resolved_guardrails_payload
 
 
@@ -233,13 +232,11 @@ class TestRejectedCredentials:
     ) -> str:
         mocker.patch('sys.stdin', StringIO(json.dumps(self._PAYLOAD)))
         mock_scan_command_deps['load_policy'].return_value = {'fail_open': True}
-        mock_scan_command_deps['initialize_clients'].side_effect = HttpUnauthorizedError(
-            'Unauthorized client', MagicMock()
+        mock_scan_command_deps['get_handler'].return_value = MagicMock(
+            side_effect=HttpUnauthorizedError('Unauthorized client', MagicMock())
         )
 
         scan_command(mock_ctx, ide='claude-code')
-
-        mock_scan_command_deps['get_handler'].return_value.assert_not_called()
 
         response = json.loads(capsys.readouterr().out)
         assert response['decision'] == 'block'
@@ -291,21 +288,6 @@ class TestRejectedCredentials:
         reason = self._block_reason(mock_ctx, mocker, capsys, mock_scan_command_deps)
 
         assert '--client-id and --client-secret options were rejected' in reason
-
-    def test_clients_log_in_before_the_scan(self, mock_ctx: MagicMock, mocker: MockerFixture) -> None:
-        """The scan turns its errors into fail-open results, so a rejected login must surface first."""
-        token_client = MagicMock(spec=BaseTokenAuthClient)
-        token_client.get_access_token.side_effect = HttpUnauthorizedError('Unauthorized client', MagicMock())
-        mocker.patch(
-            'cycode.cli.apps.ai_guardrails.scan.scan_command.get_scan_cycode_client',
-            return_value=MagicMock(scan_cycode_client=token_client),
-        )
-        get_ai_client = mocker.patch('cycode.cli.apps.ai_guardrails.scan.scan_command.get_ai_security_manager_client')
-
-        with pytest.raises(HttpUnauthorizedError):
-            _initialize_clients(mock_ctx)
-
-        get_ai_client.assert_not_called()
 
 
 class TestCopilotPayloadRouting:

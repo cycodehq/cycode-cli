@@ -27,7 +27,6 @@ from cycode.cli.utils.get_api_client import (
     get_credentials_override,
     get_scan_cycode_client,
 )
-from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from cycode.logger import get_logger
 
 logger = get_logger('AI Guardrails')
@@ -116,10 +115,6 @@ def _initialize_clients(ctx: typer.Context) -> None:
     """
     scan_client = get_scan_cycode_client(ctx)
     ctx.obj['client'] = scan_client
-    # Log in before the scan: the scan reports its errors as results that fail open, and only the user can
-    # fix rejected credentials.
-    if isinstance(scan_client.scan_cycode_client, BaseTokenAuthClient):
-        scan_client.scan_cycode_client.get_access_token()
 
     ai_security_client = get_ai_security_manager_client(ctx)
     ctx.obj['ai_security_client'] = ai_security_client
