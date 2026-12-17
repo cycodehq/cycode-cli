@@ -29,7 +29,9 @@ from cycode.cli.apps.ai_guardrails.scan.payload import AIHookPayload
 from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason
 from cycode.cli.apps.ai_guardrails.scan.utils import MAX_VIOLATION_DETAIL_LINES, build_violation_summary
+from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
 from cycode.cli.models import Document, DocumentDetections, LocalScanResult
+from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from cycode.cyclient.models import Detection, McpServerAuthorizationStatus, McpServerStatus
 
 
@@ -39,6 +41,7 @@ def mock_ctx() -> MagicMock:
     ctx = MagicMock(spec=typer.Context)
     ctx.obj = {
         'ai_security_client': MagicMock(),
+        'client': MagicMock(),
         'scan_type': 'secret',
     }
     return ctx
@@ -174,6 +177,19 @@ def test_handle_before_submit_prompt_scan_failure_fail_closed(
     call_args = mock_ctx.obj['ai_security_client'].create_event.call_args
     assert call_args.args[2] == AIHookOutcome.BLOCKED
     assert call_args.kwargs['block_reason'] == BlockReason.SCAN_FAILURE
+
+
+@patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_text_for_secrets')
+def test_handle_before_submit_prompt_rejected_credentials_are_not_reported(
+    mock_scan: MagicMock, mock_ctx: MagicMock, mock_payload: AIHookPayload, default_policy: dict[str, Any]
+) -> None:
+    """Reporting needs a login too, which would only add another failed one toward the lockout."""
+    mock_scan.side_effect = HttpUnauthorizedError('Unauthorized client', None)
+
+    with pytest.raises(HttpUnauthorizedError):
+        handle_before_submit_prompt(mock_ctx, mock_payload, default_policy)
+
+    mock_ctx.obj['ai_security_client'].create_event.assert_not_called()
 
 
 # Tests for handle_before_read_file
@@ -488,6 +504,23 @@ def test_perform_scan_raises_on_timeout_and_on_scan_exception(mock_ctx: MagicMoc
         pytest.raises(ValueError, match='boom'),
     ):
         _perform_scan(mock_ctx, [document], {}, timeout_seconds=5.0)
+
+
+def test_perform_scan_raises_a_rejected_login_before_scanning(mock_ctx: MagicMock) -> None:
+    """The scan turns its own errors into results that fail open; a rejected login must reach the hook as itself."""
+    document = Document(path='prompt-content.txt', content='some content', is_git_diff_format=False)
+    token_client = MagicMock(spec=BaseTokenAuthClient)
+    token_client.get_access_token.side_effect = HttpUnauthorizedError('Unauthorized client', None)
+    mock_ctx.obj['client'] = MagicMock(scan_cycode_client=token_client)
+    scan = MagicMock()
+
+    with (
+        patch('cycode.cli.apps.ai_guardrails.scan.handlers._get_scan_documents_thread_func', return_value=scan),
+        pytest.raises(HttpUnauthorizedError),
+    ):
+        _perform_scan(mock_ctx, [document], {}, timeout_seconds=5.0)
+
+    scan.assert_not_called()
 
 
 def _local_scan_result_with_detections(*shas: str) -> LocalScanResult:

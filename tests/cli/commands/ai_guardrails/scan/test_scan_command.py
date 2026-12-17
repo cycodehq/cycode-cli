@@ -19,6 +19,7 @@ from cycode.cli.apps.ai_guardrails.scan.guardrail_config import GuardrailConfig
 from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage, get_prompt_marks_path
 from cycode.cli.apps.ai_guardrails.scan.scan_command import scan_command
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType
+from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
 from tests.cli.commands.ai_guardrails.scan.conftest import platform_config, resolved_guardrails_payload
 
 
@@ -210,6 +211,83 @@ class TestMatchingIdeProcessesPayload:
 
         mock_scan_command_deps['load_policy'].assert_called_once_with('.')
         mock_handler.assert_called_once()
+
+
+class TestRejectedCredentials:
+    """A prompt is blocked with a message that names where the rejected credentials come from."""
+
+    _PAYLOAD = {  # noqa: RUF012
+        'hook_event_name': 'UserPromptSubmit',
+        'session_id': 'session-123',
+        'prompt': 'test',
+        'transcript_path': '/home/user/.claude/projects/transcript.jsonl',
+    }
+
+    def _block_reason(
+        self,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        capsys: pytest.CaptureFixture[str],
+        mock_scan_command_deps: dict[str, MagicMock],
+    ) -> str:
+        mocker.patch('sys.stdin', StringIO(json.dumps(self._PAYLOAD)))
+        mock_scan_command_deps['load_policy'].return_value = {'fail_open': True}
+        mock_scan_command_deps['get_handler'].return_value = MagicMock(
+            side_effect=HttpUnauthorizedError('Unauthorized client', MagicMock())
+        )
+
+        scan_command(mock_ctx, ide='claude-code')
+
+        response = json.loads(capsys.readouterr().out)
+        assert response['decision'] == 'block'
+        return response['reason']
+
+    def test_credentials_from_the_file_point_to_cycode_auth(
+        self,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        mock_scan_command_deps: dict[str, MagicMock],
+    ) -> None:
+        monkeypatch.delenv('CYCODE_CLIENT_ID', raising=False)
+        monkeypatch.delenv('CYCODE_CLIENT_SECRET', raising=False)
+
+        reason = self._block_reason(mock_ctx, mocker, capsys, mock_scan_command_deps)
+
+        assert 'Please run `cycode auth` to update your credentials.' in reason
+
+    def test_credentials_from_environment_variables_are_named(
+        self,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        mock_scan_command_deps: dict[str, MagicMock],
+    ) -> None:
+        monkeypatch.setenv('CYCODE_CLIENT_ID', 'dummy-client-id')
+        monkeypatch.setenv('CYCODE_CLIENT_SECRET', 'dummy-client-secret')
+
+        reason = self._block_reason(mock_ctx, mocker, capsys, mock_scan_command_deps)
+
+        assert 'CYCODE_CLIENT_ID and CYCODE_CLIENT_SECRET environment variables were rejected' in reason
+        assert 'take precedence over `cycode auth`' in reason
+
+    def test_credentials_from_options_are_named(
+        self,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        mock_scan_command_deps: dict[str, MagicMock],
+    ) -> None:
+        monkeypatch.delenv('CYCODE_CLIENT_ID', raising=False)
+        monkeypatch.delenv('CYCODE_CLIENT_SECRET', raising=False)
+        mock_ctx.obj = {'client_id': 'dummy-client-id', 'client_secret': 'dummy-client-secret'}
+
+        reason = self._block_reason(mock_ctx, mocker, capsys, mock_scan_command_deps)
+
+        assert '--client-id and --client-secret options were rejected' in reason
 
 
 class TestCopilotPayloadRouting:

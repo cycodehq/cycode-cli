@@ -2,6 +2,7 @@ from typing import TYPE_CHECKING, Union
 
 import click
 
+from cycode.cli.config import CYCODE_CLIENT_ID_ENV_VAR_NAME, CYCODE_CLIENT_SECRET_ENV_VAR_NAME
 from cycode.cli.user_settings.credentials_manager import CredentialsManager
 from cycode.cyclient.client_creator import (
     create_ai_security_manager_client,
@@ -73,6 +74,21 @@ def get_ai_security_manager_client(ctx: 'typer.Context', hide_response_log: bool
     client_secret = ctx.obj.get('client_secret')
     id_token = ctx.obj.get('id_token')
     return _get_cycode_client(create_ai_security_manager_client, client_id, client_secret, hide_response_log, id_token)
+
+
+def get_credentials_override(ctx: 'typer.Context') -> str | None:
+    """Name the source of client credentials that take precedence over credentials.yaml, if any.
+
+    `cycode auth` only writes credentials.yaml, so signing in cannot replace credentials from these sources.
+    """
+    if ctx.obj.get('client_id') and ctx.obj.get('client_secret'):
+        return 'the --client-id and --client-secret options'
+
+    client_id, client_secret = CredentialsManager.get_credentials_from_environment_variables()
+    if client_id is not None and client_secret is not None:
+        return f'the {CYCODE_CLIENT_ID_ENV_VAR_NAME} and {CYCODE_CLIENT_SECRET_ENV_VAR_NAME} environment variables'
+
+    return None
 
 
 def _get_configured_credentials() -> tuple[str, str]:
