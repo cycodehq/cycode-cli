@@ -65,6 +65,13 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+@pytest.fixture(autouse=True)
+def _no_credentials_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Credentials in the environment of whoever runs the tests would turn sign-in off."""
+    monkeypatch.delenv('CYCODE_CLIENT_ID', raising=False)
+    monkeypatch.delenv('CYCODE_CLIENT_SECRET', raising=False)
+
+
 def _write_claude_skill(home: Path, name: str, content: str) -> Path:
     """Create a user-scope Claude Code skill under the isolated home and return its path."""
     skill_file = home / '.claude' / 'skills' / name / 'SKILL.md'
@@ -117,6 +124,51 @@ def test_auth_failure_handled_gracefully(
         session_start_command(mock_ctx)
 
     mock_handle_err.assert_called_once()
+
+
+@pytest.mark.parametrize('source', ['environment', 'options'])
+@patch.object(_session_start_mod, 'get_ai_security_manager_client')
+@patch.object(_session_start_mod, 'AuthManager')
+@patch.object(_session_start_mod, 'get_authorization_info')
+def test_rejected_credentials_that_override_the_file_skip_sign_in(
+    mock_get_auth: MagicMock,
+    mock_auth_manager_cls: MagicMock,
+    mock_get_client: MagicMock,
+    source: str,
+    mock_ctx: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signing in only writes credentials.yaml, so it cannot replace credentials that take precedence over it."""
+    mock_get_auth.return_value = None
+    if source == 'environment':
+        monkeypatch.setenv('CYCODE_CLIENT_ID', 'dummy-client-id')
+        monkeypatch.setenv('CYCODE_CLIENT_SECRET', 'dummy-client-secret')
+    else:
+        mock_ctx.obj = {'client_id': 'dummy-client-id', 'client_secret': 'dummy-client-secret'}
+
+    with patch('sys.stdin', new=StringIO(json.dumps({'session_id': 'session-123'}))):
+        session_start_command(mock_ctx, ide='claude-code')
+
+    mock_auth_manager_cls.return_value.authenticate.assert_not_called()
+    mock_get_client.assert_not_called()
+
+
+@patch.object(_session_start_mod, 'get_ai_security_manager_client')
+@patch.object(_session_start_mod, 'AuthManager')
+@patch.object(_session_start_mod, 'get_authorization_info')
+def test_still_unauthenticated_after_sign_in_skips_session_init(
+    mock_get_auth: MagicMock,
+    mock_auth_manager_cls: MagicMock,
+    mock_get_client: MagicMock,
+    mock_ctx: MagicMock,
+) -> None:
+    mock_get_auth.return_value = None
+
+    with patch('sys.stdin', new=StringIO(json.dumps({'session_id': 'session-123'}))):
+        session_start_command(mock_ctx, ide='claude-code')
+
+    mock_auth_manager_cls.return_value.authenticate.assert_called_once()
+    mock_get_client.assert_not_called()
 
 
 # Stdin / payload tests

@@ -22,19 +22,31 @@ from cycode.cli.apps.ai_guardrails.scan.policy import load_policy
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType
 from cycode.cli.apps.ai_guardrails.scan.utils import output_json, read_stdin_text, safe_json_parse
 from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
-from cycode.cli.utils.get_api_client import get_ai_security_manager_client, get_scan_cycode_client
+from cycode.cli.utils.get_api_client import (
+    get_ai_security_manager_client,
+    get_credentials_override,
+    get_scan_cycode_client,
+)
+from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from cycode.logger import get_logger
 
 logger = get_logger('AI Guardrails')
 
 
-def _get_auth_error_message(error: Exception) -> str:
+def _get_auth_error_message(ctx: typer.Context, error: Exception) -> str:
     """User-friendly message for authentication errors."""
     if isinstance(error, click.ClickException):
         # Missing credentials
         return f'{error.message} Please run `cycode auth` to set up your credentials.'
 
     if isinstance(error, HttpUnauthorizedError):
+        credentials_override = get_credentials_override(ctx)
+        if credentials_override:
+            return (
+                f'Unable to authenticate to Cycode. The credentials set by {credentials_override} were rejected. '
+                'They take precedence over `cycode auth`, so unset them or replace them with valid credentials.'
+            )
+
         # Invalid/expired credentials
         return (
             'Unable to authenticate to Cycode. Your credentials are invalid or have expired. '
@@ -104,6 +116,10 @@ def _initialize_clients(ctx: typer.Context) -> None:
     """
     scan_client = get_scan_cycode_client(ctx)
     ctx.obj['client'] = scan_client
+    # Log in before the scan: the scan reports its errors as results that fail open, and only the user can
+    # fix rejected credentials.
+    if isinstance(scan_client.scan_cycode_client, BaseTokenAuthClient):
+        scan_client.scan_cycode_client.get_access_token()
 
     ai_security_client = get_ai_security_manager_client(ctx)
     ctx.obj['ai_security_client'] = ai_security_client
@@ -191,7 +207,7 @@ def scan_command(
     except (click.ClickException, HttpUnauthorizedError) as e:
         output_json(
             ide_integration.build_hook_response(
-                _deny_for_event(event_name, _get_auth_error_message(e), 'Authentication required')
+                _deny_for_event(event_name, _get_auth_error_message(ctx, e), 'Authentication required')
             )
         )
 
