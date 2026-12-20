@@ -179,19 +179,6 @@ def test_handle_before_submit_prompt_scan_failure_fail_closed(
     assert call_args.kwargs['block_reason'] == BlockReason.SCAN_FAILURE
 
 
-@patch('cycode.cli.apps.ai_guardrails.scan.handlers._scan_text_for_secrets')
-def test_handle_before_submit_prompt_rejected_credentials_are_not_reported(
-    mock_scan: MagicMock, mock_ctx: MagicMock, mock_payload: AIHookPayload, default_policy: dict[str, Any]
-) -> None:
-    """Reporting needs a login too, which would only add another failed one toward the lockout."""
-    mock_scan.side_effect = HttpUnauthorizedError('Unauthorized client', None)
-
-    with pytest.raises(HttpUnauthorizedError):
-        handle_before_submit_prompt(mock_ctx, mock_payload, default_policy)
-
-    mock_ctx.obj['ai_security_client'].create_event.assert_not_called()
-
-
 # Tests for handle_before_read_file
 
 

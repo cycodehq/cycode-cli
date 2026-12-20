@@ -39,7 +39,6 @@ from cycode.cli.apps.ai_guardrails.scan.utils import build_violation_summary, is
 from cycode.cli.apps.scan.code_scanner import _get_scan_documents_thread_func
 from cycode.cli.apps.scan.scan_parameters import get_scan_parameters
 from cycode.cli.cli_types import ScanTypeOption, SeverityOption
-from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
 from cycode.cli.files_collector.file_excluder import is_path_configured_in_exclusions
 from cycode.cli.models import Document
 from cycode.cli.utils.host_info import get_hostname, get_serial_number
@@ -127,7 +126,6 @@ def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, poli
     clipped = truncate_utf8(prompt, max_bytes)
 
     scan_id = None
-    report_event = True
     block_reason = None
     outcome = AIHookOutcome.ALLOWED
     error_message = None
@@ -150,8 +148,6 @@ def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, poli
             outcome = AIHookOutcome.WARNED
         return HookDecision.allow(AiHookEventType.PROMPT)
     except Exception as e:
-        # Reporting a rejected login needs another login, which would only add a failed one toward the lockout.
-        report_event = not isinstance(e, HttpUnauthorizedError)
         outcome = (
             AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
         )
@@ -159,15 +155,14 @@ def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, poli
         error_message = str(e)
         raise
     finally:
-        if report_event:
-            ai_client.create_event(
-                payload,
-                AiHookEventType.PROMPT,
-                outcome,
-                scan_id=scan_id,
-                block_reason=block_reason,
-                error_message=error_message,
-            )
+        ai_client.create_event(
+            payload,
+            AiHookEventType.PROMPT,
+            outcome,
+            scan_id=scan_id,
+            block_reason=block_reason,
+            error_message=error_message,
+        )
 
 
 def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: dict) -> HookDecision:
@@ -179,7 +174,6 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
     path_mode = get_effective_mode(file_read_config, action_key='path_action')
 
     scan_id = None
-    report_event = True
     block_reason = None
     outcome = AIHookOutcome.ALLOWED
     error_message = None
@@ -243,8 +237,6 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
 
         return HookDecision.allow(AiHookEventType.FILE_READ)
     except Exception as e:
-        # Reporting a rejected login needs another login, which would only add a failed one toward the lockout.
-        report_event = not isinstance(e, HttpUnauthorizedError)
         outcome = (
             AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
         )
@@ -252,16 +244,15 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
         error_message = str(e)
         raise
     finally:
-        if report_event:
-            ai_client.create_event(
-                payload,
-                AiHookEventType.FILE_READ,
-                outcome,
-                scan_id=scan_id,
-                block_reason=block_reason,
-                error_message=error_message,
-                file_path=payload.file_path,
-            )
+        ai_client.create_event(
+            payload,
+            AiHookEventType.FILE_READ,
+            outcome,
+            scan_id=scan_id,
+            block_reason=block_reason,
+            error_message=error_message,
+            file_path=payload.file_path,
+        )
 
 
 @dataclass(frozen=True)
@@ -308,7 +299,6 @@ def _handle_arg_scan(
     clipped = truncate_utf8(scan_text, max_bytes)
 
     scan_id = None
-    report_event = True
     block_reason = None
     outcome = AIHookOutcome.ALLOWED
     error_message = None
@@ -352,8 +342,6 @@ def _handle_arg_scan(
 
         return HookDecision.allow(feature.event_type)
     except Exception as e:
-        # Reporting a rejected login needs another login, which would only add a failed one toward the lockout.
-        report_event = not isinstance(e, HttpUnauthorizedError)
         outcome = (
             AIHookOutcome.ALLOWED if get_policy_value(policy, 'fail_open', default=True) else AIHookOutcome.BLOCKED
         )
@@ -361,15 +349,14 @@ def _handle_arg_scan(
         error_message = str(e)
         raise
     finally:
-        if report_event:
-            ai_client.create_event(
-                payload,
-                feature.event_type,
-                outcome,
-                scan_id=scan_id,
-                block_reason=block_reason,
-                error_message=error_message,
-            )
+        ai_client.create_event(
+            payload,
+            feature.event_type,
+            outcome,
+            scan_id=scan_id,
+            block_reason=block_reason,
+            error_message=error_message,
+        )
 
 
 def _check_mcp_server_authorization(payload: AIHookPayload, policy: dict) -> _PreScanFinding | None:
