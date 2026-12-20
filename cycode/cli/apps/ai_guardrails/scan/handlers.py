@@ -43,6 +43,7 @@ from cycode.cli.files_collector.file_excluder import is_path_configured_in_exclu
 from cycode.cli.models import Document
 from cycode.cli.utils.host_info import get_hostname, get_serial_number
 from cycode.cli.utils.progress_bar import DummyProgressBar, ScanProgressBarSection
+from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from cycode.logger import get_logger
 
 logger = get_logger('AI Guardrails')
@@ -508,9 +509,16 @@ def _perform_scan(
     scan_batch_thread_func = _get_scan_documents_thread_func(
         ctx, is_git_diff=False, is_commit_range=False, scan_parameters=scan_parameters
     )
+    token_client = ctx.obj['client'].scan_cycode_client
+
+    def log_in_and_scan(batch: list[Document]) -> tuple:
+        # The scan turns its own errors into fail-open results; a rejected login must reach the hook as itself.
+        if isinstance(token_client, BaseTokenAuthClient):
+            token_client.get_access_token()
+        return scan_batch_thread_func(batch)
 
     scan_result: dict[str, Any] = {}
-    scan_thread = threading.Thread(target=_run_scan, args=(scan_batch_thread_func, documents, scan_result), daemon=True)
+    scan_thread = threading.Thread(target=_run_scan, args=(log_in_and_scan, documents, scan_result), daemon=True)
     scan_thread.start()
     scan_thread.join(timeout_seconds)
     if scan_thread.is_alive():

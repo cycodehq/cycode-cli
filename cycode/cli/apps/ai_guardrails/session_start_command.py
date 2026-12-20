@@ -27,7 +27,7 @@ from cycode.cli.apps.ai_guardrails.scan.utils import read_stdin_text, safe_json_
 from cycode.cli.apps.auth.auth_common import get_authorization_info
 from cycode.cli.apps.auth.auth_manager import AuthManager
 from cycode.cli.exceptions.handle_auth_errors import handle_auth_exception
-from cycode.cli.utils.get_api_client import get_ai_security_manager_client
+from cycode.cli.utils.get_api_client import get_ai_security_manager_client, get_credentials_override
 from cycode.cli.utils.host_info import (
     get_hostname,
     get_last_login_user,
@@ -154,6 +154,12 @@ def session_start_command(
     # Ensure authentication
     auth_info = get_authorization_info(ctx)
     if auth_info is None:
+        credentials_override = get_credentials_override(ctx)
+        if credentials_override:
+            # A sign-in cannot replace them; the prompt hook tells the user how to fix them.
+            logger.debug('Could not authenticate with credentials from %s, skipping sign-in', credentials_override)
+            return
+
         logger.debug('Not authenticated, starting authentication')
         try:
             AuthManager().authenticate()
@@ -161,6 +167,8 @@ def session_start_command(
             handle_auth_exception(ctx, err)
             return
         auth_info = get_authorization_info(ctx)
+        if auth_info is None:
+            return
     else:
         logger.debug('Already authenticated')
 

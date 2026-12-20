@@ -29,7 +29,9 @@ from cycode.cli.apps.ai_guardrails.scan.payload import AIHookPayload
 from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType, AIHookOutcome, BlockReason
 from cycode.cli.apps.ai_guardrails.scan.utils import MAX_VIOLATION_DETAIL_LINES, build_violation_summary
+from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
 from cycode.cli.models import Document, DocumentDetections, LocalScanResult
+from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from cycode.cyclient.models import Detection, McpServerAuthorizationStatus, McpServerStatus
 
 
@@ -39,6 +41,7 @@ def mock_ctx() -> MagicMock:
     ctx = MagicMock(spec=typer.Context)
     ctx.obj = {
         'ai_security_client': MagicMock(),
+        'client': MagicMock(),
         'scan_type': 'secret',
     }
     return ctx
@@ -488,6 +491,23 @@ def test_perform_scan_raises_on_timeout_and_on_scan_exception(mock_ctx: MagicMoc
         pytest.raises(ValueError, match='boom'),
     ):
         _perform_scan(mock_ctx, [document], {}, timeout_seconds=5.0)
+
+
+def test_perform_scan_raises_a_rejected_login_before_scanning(mock_ctx: MagicMock) -> None:
+    """The scan turns its own errors into results that fail open; a rejected login must reach the hook as itself."""
+    document = Document(path='prompt-content.txt', content='some content', is_git_diff_format=False)
+    token_client = MagicMock(spec=BaseTokenAuthClient)
+    token_client.get_access_token.side_effect = HttpUnauthorizedError('Unauthorized client', None)
+    mock_ctx.obj['client'] = MagicMock(scan_cycode_client=token_client)
+    scan = MagicMock()
+
+    with (
+        patch('cycode.cli.apps.ai_guardrails.scan.handlers._get_scan_documents_thread_func', return_value=scan),
+        pytest.raises(HttpUnauthorizedError),
+    ):
+        _perform_scan(mock_ctx, [document], {}, timeout_seconds=5.0)
+
+    scan.assert_not_called()
 
 
 def _local_scan_result_with_detections(*shas: str) -> LocalScanResult:

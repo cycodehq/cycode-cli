@@ -19,6 +19,9 @@ from cycode.cli.apps.ai_guardrails.scan.guardrail_config import GuardrailConfig
 from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage, get_prompt_marks_path
 from cycode.cli.apps.ai_guardrails.scan.scan_command import scan_command
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType
+from cycode.cli.config import CYCODE_CLIENT_ID_ENV_VAR_NAME, CYCODE_CLIENT_SECRET_ENV_VAR_NAME
+from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
+from cycode.cli.utils.get_api_client import get_credentials_override
 from tests.cli.commands.ai_guardrails.scan.conftest import platform_config, resolved_guardrails_payload
 
 
@@ -210,6 +213,75 @@ class TestMatchingIdeProcessesPayload:
 
         mock_scan_command_deps['load_policy'].assert_called_once_with('.')
         mock_handler.assert_called_once()
+
+
+class TestRejectedCredentials:
+    """A prompt is blocked with a message that names where the rejected credentials come from."""
+
+    _PAYLOAD = {  # noqa: RUF012
+        'hook_event_name': 'UserPromptSubmit',
+        'session_id': 'session-123',
+        'prompt': 'test',
+        'transcript_path': '/home/user/.claude/projects/transcript.jsonl',
+    }
+
+    @pytest.mark.parametrize(
+        ('credentials_override', 'expected'),
+        [
+            (None, 'Please run `cycode auth` to update your credentials.'),
+            ('the dummy source', 'set by the dummy source were rejected. They take precedence over `cycode auth`'),
+        ],
+    )
+    def test_block_names_where_the_credentials_come_from(
+        self,
+        credentials_override: str | None,
+        expected: str,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        capsys: pytest.CaptureFixture[str],
+        mock_scan_command_deps: dict[str, MagicMock],
+    ) -> None:
+        mocker.patch('sys.stdin', StringIO(json.dumps(self._PAYLOAD)))
+        mocker.patch(
+            'cycode.cli.apps.ai_guardrails.scan.scan_command.get_credentials_override',
+            return_value=credentials_override,
+        )
+        mock_scan_command_deps['load_policy'].return_value = {'fail_open': True}
+        mock_scan_command_deps['get_handler'].return_value = MagicMock(
+            side_effect=HttpUnauthorizedError('Unauthorized client', MagicMock())
+        )
+
+        scan_command(mock_ctx, ide='claude-code')
+
+        response = json.loads(capsys.readouterr().out)
+        assert response['decision'] == 'block'
+        assert expected in response['reason']
+
+    @pytest.mark.parametrize(
+        ('env', 'options', 'expected'),
+        [
+            ({}, {}, None),
+            (
+                {CYCODE_CLIENT_ID_ENV_VAR_NAME: 'dummy-client-id', CYCODE_CLIENT_SECRET_ENV_VAR_NAME: 'dummy-secret'},
+                {},
+                'the CYCODE_CLIENT_ID and CYCODE_CLIENT_SECRET environment variables',
+            ),
+            (
+                {},
+                {'client_id': 'dummy-client-id', 'client_secret': 'dummy-secret'},
+                'the --client-id and --client-secret options',
+            ),
+        ],
+    )
+    def test_credentials_override(
+        self, env: dict[str, str], options: dict[str, str], expected: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in (CYCODE_CLIENT_ID_ENV_VAR_NAME, CYCODE_CLIENT_SECRET_ENV_VAR_NAME):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        assert get_credentials_override(MagicMock(obj=options)) == expected
 
 
 class TestCopilotPayloadRouting:
