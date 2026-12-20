@@ -156,8 +156,7 @@ def session_start_command(
     if auth_info is None:
         credentials_override = get_credentials_override(ctx)
         if credentials_override:
-            # Signing in only writes credentials.yaml, which these credentials take precedence over.
-            # The prompt hook tells the user how to fix them.
+            # A sign-in cannot replace them; the prompt hook tells the user how to fix them.
             logger.debug('Could not authenticate with credentials from %s, skipping sign-in', credentials_override)
             return
 

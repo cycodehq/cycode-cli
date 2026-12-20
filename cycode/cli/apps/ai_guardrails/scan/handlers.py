@@ -512,8 +512,7 @@ def _perform_scan(
     token_client = ctx.obj['client'].scan_cycode_client
 
     def log_in_and_scan(batch: list[Document]) -> tuple:
-        # The scan reports its errors as results, which fail open, but only the user can fix rejected
-        # credentials. Logging in first, inside the timed thread, lets that error reach the hook as itself.
+        # The scan turns its own errors into fail-open results; a rejected login must reach the hook as itself.
         if isinstance(token_client, BaseTokenAuthClient):
             token_client.get_access_token()
         return scan_batch_thread_func(batch)
