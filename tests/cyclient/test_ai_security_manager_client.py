@@ -81,6 +81,25 @@ def test_create_event_without_a_conversation_posts_nothing() -> None:
     http_client.post.assert_not_called()
 
 
+def test_create_conversation_reports_the_serial_number() -> None:
+    client, http_client = _build_client()
+
+    client.create_conversation(AIHookPayload(event_name='Prompt', conversation_id='conv-1'), serial_number='C02ABC')
+
+    assert _posted_body(http_client)['serial_number'] == 'C02ABC'
+
+
+@pytest.mark.parametrize('serial_number', [None, ''])
+def test_create_conversation_leaves_out_an_unknown_serial_number(serial_number: str | None) -> None:
+    client, http_client = _build_client()
+
+    client.create_conversation(
+        AIHookPayload(event_name='Prompt', conversation_id='conv-1'), serial_number=serial_number
+    )
+
+    assert 'serial_number' not in _posted_body(http_client)
+
+
 def test_report_session_context_returns_the_mcp_server_statuses() -> None:
     client, http_client = _build_client()
     http_client.post.return_value.json.return_value = {

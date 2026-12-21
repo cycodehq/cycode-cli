@@ -1,20 +1,28 @@
 """Tests for AI guardrails scan command."""
 
 import json
+import os
 import time
 from io import StringIO
 from unittest.mock import MagicMock
 
 import pytest
+from pyfakefs.fake_filesystem import FakeFilesystem
 from pytest_mock import MockerFixture
 from typer.testing import CliRunner
 
 from cycode.cli.apps.ai_guardrails import app as ai_guardrails_app
+from cycode.cli.apps.ai_guardrails.ides._vscode_utils import vscode_user_data_dir
 from cycode.cli.apps.ai_guardrails.ides.base import HookDecision
+from cycode.cli.apps.ai_guardrails.ides.copilot import Copilot
 from cycode.cli.apps.ai_guardrails.scan.guardrail_config import GuardrailConfig
+from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage, get_prompt_marks_path
 from cycode.cli.apps.ai_guardrails.scan.scan_command import scan_command
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType
-from tests.cli.commands.ai_guardrails.scan.conftest import platform_config
+from cycode.cli.config import CYCODE_CLIENT_ID_ENV_VAR_NAME, CYCODE_CLIENT_SECRET_ENV_VAR_NAME
+from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
+from cycode.cli.utils.get_api_client import get_credentials_override
+from tests.cli.commands.ai_guardrails.scan.conftest import platform_config, resolved_guardrails_payload
 
 
 @pytest.fixture(autouse=True)
@@ -205,6 +213,75 @@ class TestMatchingIdeProcessesPayload:
 
         mock_scan_command_deps['load_policy'].assert_called_once_with('.')
         mock_handler.assert_called_once()
+
+
+class TestRejectedCredentials:
+    """A prompt is blocked with a message that names where the rejected credentials come from."""
+
+    _PAYLOAD = {  # noqa: RUF012
+        'hook_event_name': 'UserPromptSubmit',
+        'session_id': 'session-123',
+        'prompt': 'test',
+        'transcript_path': '/home/user/.claude/projects/transcript.jsonl',
+    }
+
+    @pytest.mark.parametrize(
+        ('credentials_override', 'expected'),
+        [
+            (None, 'Please run `cycode auth` to update your credentials.'),
+            ('the dummy source', 'set by the dummy source were rejected. They take precedence over `cycode auth`'),
+        ],
+    )
+    def test_block_names_where_the_credentials_come_from(
+        self,
+        credentials_override: str | None,
+        expected: str,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        capsys: pytest.CaptureFixture[str],
+        mock_scan_command_deps: dict[str, MagicMock],
+    ) -> None:
+        mocker.patch('sys.stdin', StringIO(json.dumps(self._PAYLOAD)))
+        mocker.patch(
+            'cycode.cli.apps.ai_guardrails.scan.scan_command.get_credentials_override',
+            return_value=credentials_override,
+        )
+        mock_scan_command_deps['load_policy'].return_value = {'fail_open': True}
+        mock_scan_command_deps['get_handler'].return_value = MagicMock(
+            side_effect=HttpUnauthorizedError('Unauthorized client', MagicMock())
+        )
+
+        scan_command(mock_ctx, ide='claude-code')
+
+        response = json.loads(capsys.readouterr().out)
+        assert response['decision'] == 'block'
+        assert expected in response['reason']
+
+    @pytest.mark.parametrize(
+        ('env', 'options', 'expected'),
+        [
+            ({}, {}, None),
+            (
+                {CYCODE_CLIENT_ID_ENV_VAR_NAME: 'dummy-client-id', CYCODE_CLIENT_SECRET_ENV_VAR_NAME: 'dummy-secret'},
+                {},
+                'the CYCODE_CLIENT_ID and CYCODE_CLIENT_SECRET environment variables',
+            ),
+            (
+                {},
+                {'client_id': 'dummy-client-id', 'client_secret': 'dummy-secret'},
+                'the --client-id and --client-secret options',
+            ),
+        ],
+    )
+    def test_credentials_override(
+        self, env: dict[str, str], options: dict[str, str], expected: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for name in (CYCODE_CLIENT_ID_ENV_VAR_NAME, CYCODE_CLIENT_SECRET_ENV_VAR_NAME):
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+
+        assert get_credentials_override(MagicMock(obj=options)) == expected
 
 
 class TestCopilotPayloadRouting:
@@ -567,6 +644,129 @@ class TestSelfDetach:
 
         mock_respawn.assert_called_once()
         handler.assert_called_once()
+
+
+def _copilot_config(prompt: str = 'Block') -> GuardrailConfig:
+    """A cached platform config whose copilot cells are Block, except the prompt one given."""
+    payload = resolved_guardrails_payload()
+    for guardrail in payload['guardrails']:
+        guardrail['agents']['copilot'] = prompt if guardrail['key'] == 'secrets_in_prompt' else 'Block'
+    return GuardrailConfig(payload=payload, fetched_at=time.time())
+
+
+_PASTED_IMAGE = PromptImage(path='/pasted/copilot-image-1.png', content=b'\x89PNG\r\n\x1a\n' + b'pasted')
+
+
+class TestPromptImages:
+    """Images attached to Copilot prompts: always collected, once, by the process that scans. The server decides
+    whether to scan them."""
+
+    _PAYLOAD = {  # noqa: RUF012
+        'timestamp': '2026-11-09T10:15:32.000Z',
+        'hook_event_name': 'UserPromptSubmit',
+        'session_id': 'session-images-1',
+        'prompt': 'what does this screenshot say?',
+    }
+
+    @pytest.fixture
+    def respawn(self, mocker: MockerFixture) -> MagicMock:
+        return mocker.patch('cycode.cli.apps.ai_guardrails.scan.scan_command.respawn_detached', return_value=True)
+
+    @pytest.fixture
+    def handler(self, mocker: MockerFixture, respawn: MagicMock) -> MagicMock:
+        mocker.patch('cycode.cli.apps.ai_guardrails.scan.scan_command._initialize_clients')
+        handler = MagicMock(return_value=HookDecision.allow(AiHookEventType.PROMPT))
+        mocker.patch('cycode.cli.apps.ai_guardrails.scan.scan_command.get_handler_for_event', return_value=handler)
+        mocker.patch('cycode.cli.apps.ai_guardrails.scan.scan_command.load_policy', return_value={'fail_open': True})
+        return handler
+
+    @pytest.fixture
+    def collect(self, mocker: MockerFixture) -> MagicMock:
+        return mocker.patch.object(Copilot, 'collect_prompt_images', return_value=[_PASTED_IMAGE])
+
+    def _run(self, mock_ctx: MagicMock, mocker: MockerFixture, config: GuardrailConfig | None, payload: dict) -> None:
+        mocker.patch('sys.stdin', StringIO(json.dumps(payload)))
+        mocker.patch('cycode.cli.apps.ai_guardrails.scan.scan_command.load_guardrail_config', return_value=config)
+        scan_command(mock_ctx, ide='copilot')
+
+    # No cached config (a cold start) falls back to the built-in modes; images are collected either way.
+    @pytest.mark.parametrize('config', [None, _copilot_config()])
+    def test_images_are_always_collected_for_a_prompt(
+        self,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        handler: MagicMock,
+        collect: MagicMock,
+        respawn: MagicMock,
+        config: GuardrailConfig | None,
+    ) -> None:
+        self._run(mock_ctx, mocker, config, self._PAYLOAD)
+
+        respawn.assert_not_called()
+        collect.assert_called_once_with(self._PAYLOAD)
+        assert handler.call_args.args[1].images == [_PASTED_IMAGE]
+
+    def test_only_prompt_events_collect_images(
+        self, mock_ctx: MagicMock, mocker: MockerFixture, handler: MagicMock, collect: MagicMock, fs: FakeFilesystem
+    ) -> None:
+        fs.create_file('/Users/user/.gitconfig')
+        payload = {
+            'timestamp': '2026-11-09T10:15:33.000Z',
+            'hook_event_name': 'PreToolUse',
+            'session_id': 'session-images-1',
+            'tool_name': 'read_file',
+            'tool_input': {'filePath': '/Users/user/.gitconfig'},
+        }
+
+        self._run(mock_ctx, mocker, _copilot_config(), payload)
+
+        collect.assert_not_called()
+        handler.assert_called_once()
+
+    def test_failed_collection_still_scans_the_text(
+        self, mock_ctx: MagicMock, mocker: MockerFixture, handler: MagicMock, collect: MagicMock
+    ) -> None:
+        collect.side_effect = RuntimeError('unexpected')
+
+        self._run(mock_ctx, mocker, _copilot_config(), self._PAYLOAD)
+
+        handler.assert_called_once()
+        assert handler.call_args.args[1].images == []
+
+    def test_images_are_collected_by_the_detached_child_not_the_parent(
+        self,
+        mock_ctx: MagicMock,
+        mocker: MockerFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        handler: MagicMock,
+        respawn: MagicMock,
+        fs: FakeFilesystem,
+    ) -> None:
+        """Collecting moves the session's prompt mark past the image, so a parent that collected before detaching
+        would leave the child that scans nothing to find."""
+        paste = vscode_user_data_dir() / 'agentSessionData' / 'chat-1' / 'attachments' / 'uuid-1' / 'image-1.png'
+        fs.create_file(paste, contents=b'\x89PNG\r\n\x1a\n' + b'pasted')
+        os.utime(paste, (time.time() - 5, time.time() - 5))
+        mocker.patch(
+            'cycode.cli.apps.ai_guardrails.ides.copilot._vscode_chat_session_id',
+            return_value=self._PAYLOAD['session_id'],
+        )
+        config = _copilot_config(prompt='Report')  # the parent detaches
+
+        monkeypatch.delenv('_CYCODE_DETACHED', raising=False)
+        self._run(mock_ctx, mocker, config, self._PAYLOAD)
+
+        respawn.assert_called_once()
+        handler.assert_not_called()
+        assert not get_prompt_marks_path().exists()
+
+        monkeypatch.setenv('_CYCODE_DETACHED', '1')
+        self._run(mock_ctx, mocker, config, self._PAYLOAD)
+
+        respawn.assert_called_once()
+        handler.assert_called_once()
+        assert [image.path for image in handler.call_args.args[1].images] == [str(paste)]
+        assert self._PAYLOAD['session_id'] in json.loads(get_prompt_marks_path().read_text(encoding='utf-8'))
 
 
 class TestDefaultIdeParameterViaCli:

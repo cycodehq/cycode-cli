@@ -12,8 +12,9 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Callable
-from dataclasses import dataclass
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, replace
 from gettext import ngettext
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -27,6 +28,7 @@ from cycode.cli.apps.ai_guardrails.ides.base import HookDecision
 from cycode.cli.apps.ai_guardrails.scan.mcp_server_status import is_enforced, load_mcp_server_statuses
 from cycode.cli.apps.ai_guardrails.scan.payload import AIHookPayload
 from cycode.cli.apps.ai_guardrails.scan.policy import get_policy_value
+from cycode.cli.apps.ai_guardrails.scan.prompt_images import PromptImage, read_prompt_image
 from cycode.cli.apps.ai_guardrails.scan.types import (
     SECRETS_BLOCK_REASON_BY_EVENT_TYPE,
     AiHookEventType,
@@ -41,11 +43,14 @@ from cycode.cli.files_collector.file_excluder import is_path_configured_in_exclu
 from cycode.cli.models import Document
 from cycode.cli.utils.host_info import get_hostname, get_serial_number
 from cycode.cli.utils.progress_bar import DummyProgressBar, ScanProgressBarSection
+from cycode.cyclient.base_token_auth_client import BaseTokenAuthClient
 from cycode.logger import get_logger
 
 logger = get_logger('AI Guardrails')
 
 HandlerFn = Callable[[typer.Context, AIHookPayload, dict], HookDecision]
+
+_TEXT_DOCUMENT_NAME = 'prompt-content.txt'
 
 
 def _ignore_commands(shas: tuple[str, ...]) -> list[str]:
@@ -112,7 +117,7 @@ def _parse_verdict(verdict: str | None) -> GuardrailsMode | None:
 
 
 def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, policy: dict) -> HookDecision:
-    """Scan prompt text for secrets before it's sent to the AI model."""
+    """Scan prompt text, and the images attached to it, for secrets before it's sent to the AI model."""
     ai_client = ctx.obj['ai_security_client']
 
     prompt = payload.prompt or ''
@@ -127,11 +132,7 @@ def handle_before_submit_prompt(ctx: typer.Context, payload: AIHookPayload, poli
 
     try:
         scan_outcome = _scan_text_for_secrets(
-            ctx,
-            clipped,
-            timeout_ms,
-            payload=payload,
-            event_type=AiHookEventType.PROMPT,
+            ctx, clipped, timeout_ms, payload=payload, event_type=AiHookEventType.PROMPT, images=payload.images
         )
         scan_id = scan_outcome.scan_id
 
@@ -191,10 +192,11 @@ def handle_before_read_file(ctx: typer.Context, payload: AIHookPayload, policy: 
                 )
             # Warn mode: if content scan is enabled, emit a separate event for the
             # sensitive path so the finally block can independently track the scan result.
+            # It gets its own id: the scan's event keeps the payload's, which the scan records.
             outcome = AIHookOutcome.WARNED
             if get_policy_value(file_read_config, 'scan_content', default=True):
                 ai_client.create_event(
-                    payload,
+                    replace(payload, hook_event_id=str(uuid.uuid4())),
                     AiHookEventType.FILE_READ,
                     outcome,
                     block_reason=BlockReason.SENSITIVE_PATH,
@@ -507,9 +509,16 @@ def _perform_scan(
     scan_batch_thread_func = _get_scan_documents_thread_func(
         ctx, is_git_diff=False, is_commit_range=False, scan_parameters=scan_parameters
     )
+    token_client = ctx.obj['client'].scan_cycode_client
+
+    def log_in_and_scan(batch: list[Document]) -> tuple:
+        # The scan turns its own errors into fail-open results; a rejected login must reach the hook as itself.
+        if isinstance(token_client, BaseTokenAuthClient):
+            token_client.get_access_token()
+        return scan_batch_thread_func(batch)
 
     scan_result: dict[str, Any] = {}
-    scan_thread = threading.Thread(target=_run_scan, args=(scan_batch_thread_func, documents, scan_result), daemon=True)
+    scan_thread = threading.Thread(target=_run_scan, args=(log_in_and_scan, documents, scan_result), daemon=True)
     scan_thread.start()
     scan_thread.join(timeout_seconds)
     if scan_thread.is_alive():
@@ -538,22 +547,69 @@ def _perform_scan(
     )
 
 
+def _scan_documents_for_secrets(
+    ctx: typer.Context,
+    documents: list[Document],
+    timeout_ms: int,
+    payload: AIHookPayload,
+    event_type: AiHookEventType,
+    paths: tuple[str, ...] | None = None,
+) -> ScanOutcome:
+    """Scan in-memory documents for secrets, all in one scan; no documents means no scan."""
+    if not documents:
+        return NO_SCAN
+
+    scan_ctx = _setup_scan_context(ctx)
+    timeout_seconds = timeout_ms / 1000.0
+    scan_parameters = build_ai_guardrails_scan_parameters(scan_ctx, paths, payload, event_type)
+    return _perform_scan(scan_ctx, documents, scan_parameters, timeout_seconds)
+
+
+def _image_documents(images: Sequence[PromptImage]) -> list[Document]:
+    """One bytes document per attached image.
+
+    The entry name keeps an image extension because the server picks the files to scan by extension as well as
+    signature. The original path stays on the document, to name the image in the block message.
+    """
+    return [
+        Document(
+            path=f'image-{index}-{image.file_name}',
+            content=image.content,
+            is_git_diff_format=False,
+            absolute_path=image.path,
+        )
+        for index, image in enumerate(images, start=1)
+    ]
+
+
 def _scan_text_for_secrets(
     ctx: typer.Context,
     text: str,
     timeout_ms: int,
     payload: AIHookPayload,
     event_type: AiHookEventType,
+    images: Sequence[PromptImage] = (),
 ) -> ScanOutcome:
-    """Scan text content for secrets using Cycode CLI."""
-    if not text:
-        return NO_SCAN
+    """Scan text, and the images attached with it, for secrets in one scan."""
+    documents = [Document(path=_TEXT_DOCUMENT_NAME, content=text, is_git_diff_format=False)] if text else []
+    documents.extend(_image_documents(images))
+    return _scan_documents_for_secrets(ctx, documents, timeout_ms, payload, event_type)
 
-    document = Document(path='prompt-content.txt', content=text, is_git_diff_format=False)
-    scan_ctx = _setup_scan_context(ctx)
-    timeout_seconds = timeout_ms / 1000.0
-    scan_parameters = build_ai_guardrails_scan_parameters(scan_ctx, None, payload, event_type)
-    return _perform_scan(scan_ctx, [document], scan_parameters, timeout_seconds)
+
+def _file_document(file_path: str, max_bytes: int) -> Document:
+    """The file to scan as a document: an image as its bytes, anything else as its text, up to ``max_bytes``.
+
+    An image is what a prompt's attachment is scanned as (read_prompt_image). Its name keeps its format's extension
+    (PromptImage.file_name), as the server picks the files to scan by extension as well as signature.
+    """
+    image_content = read_prompt_image(file_path)
+    if image_content is not None:
+        image = PromptImage(path=file_path, content=image_content)
+        return Document(path=image.file_name, content=image.content, is_git_diff_format=False, absolute_path=file_path)
+
+    with open(file_path, encoding='utf-8', errors='replace') as f:
+        content = f.read(max_bytes)
+    return Document(path=os.path.basename(file_path), content=content, is_git_diff_format=False)
 
 
 def _scan_path_for_secrets(
@@ -571,14 +627,10 @@ def _scan_path_for_secrets(
         return NO_SCAN
 
     max_bytes = get_policy_value(policy, 'secrets', 'max_bytes', default=200000)
-
-    with open(file_path, encoding='utf-8', errors='replace') as f:
-        content = f.read(max_bytes)
+    document = _file_document(file_path, max_bytes)
 
     timeout_ms = get_policy_value(policy, 'secrets', 'timeout_ms', default=30000)
-    timeout_seconds = timeout_ms / 1000.0
 
-    document = Document(path=os.path.basename(file_path), content=content, is_git_diff_format=False)
-    scan_ctx = _setup_scan_context(ctx)
-    scan_parameters = build_ai_guardrails_scan_parameters(scan_ctx, (file_path,), payload, AiHookEventType.FILE_READ)
-    return _perform_scan(scan_ctx, [document], scan_parameters, timeout_seconds)
+    return _scan_documents_for_secrets(
+        ctx, [document], timeout_ms, payload, AiHookEventType.FILE_READ, paths=(file_path,)
+    )

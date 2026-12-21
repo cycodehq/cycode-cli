@@ -21,10 +21,6 @@ class ConfigurationManager:
         if api_url is not None:
             return api_url
 
-        api_url = self.local_config_file_manager.get_api_url()
-        if api_url is not None:
-            return api_url
-
         api_url = self.global_config_file_manager.get_api_url()
         if api_url is not None:
             return api_url
@@ -33,10 +29,6 @@ class ConfigurationManager:
 
     def get_cycode_app_url(self) -> str:
         app_url = self.get_app_url_from_environment_variables()
-        if app_url is not None:
-            return app_url
-
-        app_url = self.local_config_file_manager.get_app_url()
         if app_url is not None:
             return app_url
 

@@ -17,6 +17,7 @@ from cycode.cli.apps.ai_guardrails.ides import copilot as _copilot_mod
 from cycode.cli.apps.ai_guardrails.ides import cursor as _cursor_mod
 from cycode.cli.apps.ai_guardrails.scan.guardrail_config import GuardrailConfig
 from cycode.cli.apps.ai_guardrails.session_start_command import session_start_command
+from cycode.cli.config import CYCODE_CLIENT_ID_ENV_VAR_NAME, CYCODE_CLIENT_SECRET_ENV_VAR_NAME
 from cycode.cyclient.models import McpServerAuthorizationStatus, McpServerStatus, SessionContextResponse
 
 
@@ -65,6 +66,13 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return home
 
 
+@pytest.fixture(autouse=True)
+def _no_credentials_in_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Credentials in the environment of whoever runs the tests would turn sign-in off."""
+    monkeypatch.delenv(CYCODE_CLIENT_ID_ENV_VAR_NAME, raising=False)
+    monkeypatch.delenv(CYCODE_CLIENT_SECRET_ENV_VAR_NAME, raising=False)
+
+
 def _write_claude_skill(home: Path, name: str, content: str) -> Path:
     """Create a user-scope Claude Code skill under the isolated home and return its path."""
     skill_file = home / '.claude' / 'skills' / name / 'SKILL.md'
@@ -86,18 +94,20 @@ def test_already_authenticated_skips_auth(mock_get_auth: MagicMock, mock_ctx: Ma
         session_start_command(mock_ctx)
 
 
+@patch.object(_session_start_mod, 'get_ai_security_manager_client')
 @patch.object(_session_start_mod, 'AuthManager')
 @patch.object(_session_start_mod, 'get_authorization_info')
 def test_not_authenticated_triggers_auth(
-    mock_get_auth: MagicMock, mock_auth_manager_cls: MagicMock, mock_ctx: MagicMock
+    mock_get_auth: MagicMock, mock_auth_manager_cls: MagicMock, mock_get_client: MagicMock, mock_ctx: MagicMock
 ) -> None:
-    """When not authenticated, AuthManager.authenticate should be called."""
+    """When not authenticated, AuthManager.authenticate should be called; still unauthenticated after it, stop."""
     mock_get_auth.return_value = None
 
-    with patch('sys.stdin', new=StringIO('')):
-        session_start_command(mock_ctx)
+    with patch('sys.stdin', new=StringIO(json.dumps({'session_id': 'session-123'}))):
+        session_start_command(mock_ctx, ide='claude-code')
 
     mock_auth_manager_cls.return_value.authenticate.assert_called_once()
+    mock_get_client.assert_not_called()
 
 
 @patch.object(_session_start_mod, 'handle_auth_exception')
@@ -117,6 +127,26 @@ def test_auth_failure_handled_gracefully(
         session_start_command(mock_ctx)
 
     mock_handle_err.assert_called_once()
+
+
+@patch.object(_session_start_mod, 'get_credentials_override', return_value='the dummy source')
+@patch.object(_session_start_mod, 'get_ai_security_manager_client')
+@patch.object(_session_start_mod, 'AuthManager')
+@patch.object(_session_start_mod, 'get_authorization_info')
+def test_rejected_credentials_that_override_the_file_skip_sign_in(
+    mock_get_auth: MagicMock,
+    mock_auth_manager_cls: MagicMock,
+    mock_get_client: MagicMock,
+    mock_get_override: MagicMock,
+    mock_ctx: MagicMock,
+) -> None:
+    mock_get_auth.return_value = None
+
+    with patch('sys.stdin', new=StringIO(json.dumps({'session_id': 'session-123'}))):
+        session_start_command(mock_ctx, ide='claude-code')
+
+    mock_auth_manager_cls.return_value.authenticate.assert_not_called()
+    mock_get_client.assert_not_called()
 
 
 # Stdin / payload tests
@@ -228,6 +258,29 @@ def test_cursor_creates_conversation(
     assert call_payload.model == 'gpt-4'
     assert call_payload.ide_user_email == 'cursor-user@example.com'
     assert call_payload.ide_provider == 'cursor'
+
+
+@pytest.mark.parametrize('serial_number', ['C02ABC', None])
+@patch.object(_session_start_mod, 'get_ai_security_manager_client')
+@patch.object(_session_start_mod, 'get_authorization_info')
+def test_conversation_carries_the_serial_number_the_session_context_reports(
+    mock_get_auth: MagicMock,
+    mock_get_client: MagicMock,
+    serial_number: str | None,
+    mock_ctx: MagicMock,
+) -> None:
+    mock_get_auth.return_value = MagicMock()
+    mock_ai_client = MagicMock()
+    mock_get_client.return_value = mock_ai_client
+
+    with (
+        patch.object(_session_start_mod, 'get_serial_number', return_value=serial_number),
+        patch('sys.stdin', new=StringIO(json.dumps({'conversation_id': 'conv-456'}))),
+    ):
+        session_start_command(mock_ctx, ide='cursor')
+
+    assert mock_ai_client.create_conversation.call_args.kwargs['serial_number'] == serial_number
+    assert mock_ai_client.report_session_context.call_args.kwargs['serial_number'] == serial_number
 
 
 @patch.object(_claude_mod, 'load_claude_config')

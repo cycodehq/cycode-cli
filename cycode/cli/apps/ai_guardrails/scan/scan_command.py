@@ -22,19 +22,30 @@ from cycode.cli.apps.ai_guardrails.scan.policy import load_policy
 from cycode.cli.apps.ai_guardrails.scan.types import AiHookEventType
 from cycode.cli.apps.ai_guardrails.scan.utils import output_json, read_stdin_text, safe_json_parse
 from cycode.cli.exceptions.custom_exceptions import HttpUnauthorizedError
-from cycode.cli.utils.get_api_client import get_ai_security_manager_client, get_scan_cycode_client
+from cycode.cli.utils.get_api_client import (
+    get_ai_security_manager_client,
+    get_credentials_override,
+    get_scan_cycode_client,
+)
 from cycode.logger import get_logger
 
 logger = get_logger('AI Guardrails')
 
 
-def _get_auth_error_message(error: Exception) -> str:
+def _get_auth_error_message(ctx: typer.Context, error: Exception) -> str:
     """User-friendly message for authentication errors."""
     if isinstance(error, click.ClickException):
         # Missing credentials
         return f'{error.message} Please run `cycode auth` to set up your credentials.'
 
     if isinstance(error, HttpUnauthorizedError):
+        credentials_override = get_credentials_override(ctx)
+        if credentials_override:
+            return (
+                f'Unable to authenticate to Cycode. The credentials set by {credentials_override} were rejected. '
+                'They take precedence over `cycode auth`, so unset them or replace them with valid credentials.'
+            )
+
         # Invalid/expired credentials
         return (
             'Unable to authenticate to Cycode. Your credentials are invalid or have expired. '
@@ -85,6 +96,15 @@ def _should_skip_payload(ide_integration: IDE, payload: dict | None) -> bool:
         return True
 
     return False
+
+
+def _collect_prompt_images(ide_integration: IDE, payload: dict) -> list[str]:
+    """Best-effort: an image that can't be collected goes unscanned, but the prompt text is still scanned."""
+    try:
+        return ide_integration.collect_prompt_images(payload)
+    except Exception as e:
+        logger.debug('Failed to collect prompt images, scanning the text only', exc_info=e)
+        return []
 
 
 def _initialize_clients(ctx: typer.Context) -> None:
@@ -169,6 +189,12 @@ def scan_command(
     try:
         _initialize_clients(ctx)
 
+        if event_name == AiHookEventType.PROMPT:
+            # Always sent: the server decides whether to scan them.
+            # Here rather than in parse_hook_payload: collecting moves the session's prompt mark forward, so it
+            # runs once, after the detach decision - a parent that detached would leave its child nothing to find.
+            unified_payload.images = _collect_prompt_images(ide_integration, payload)
+
         decision = handler(ctx, unified_payload, policy)
         logger.debug('Hook handler completed', extra={'event_name': event_name, 'action': decision.action.value})
         output_json(ide_integration.build_hook_response(decision))
@@ -176,7 +202,7 @@ def scan_command(
     except (click.ClickException, HttpUnauthorizedError) as e:
         output_json(
             ide_integration.build_hook_response(
-                _deny_for_event(event_name, _get_auth_error_message(e), 'Authentication required')
+                _deny_for_event(event_name, _get_auth_error_message(ctx, e), 'Authentication required')
             )
         )
 

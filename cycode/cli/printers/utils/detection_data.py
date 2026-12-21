@@ -96,11 +96,12 @@ def get_detection_file_path(scan_type: str, detection: 'Detection') -> Path:
         folder_path = detection.detection_details.get('file_path', '')
         file_name = detection.detection_details.get('file_name', '')
         return Path.joinpath(Path(folder_path), Path(file_name))
-    if scan_type == consts.SAST_SCAN_TYPE:
+    if scan_type in {consts.SAST_SCAN_TYPE, consts.IAC_SCAN_TYPE}:
         file_path = detection.detection_details.get('file_path', '')
 
-        # fix the absolute path...BE returns string which does not start with /
-        if not file_path.startswith('/'):
+        # The async scan flow (used by SAST and IaC) passes the backend's path through as it is,
+        # and the backend returns the absolute path without the leading slash.
+        if file_path and not file_path.startswith('/') and not Path(file_path).is_absolute():
             file_path = f'/{file_path}'
 
         return Path(file_path)

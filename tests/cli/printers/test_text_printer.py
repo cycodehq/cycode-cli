@@ -6,6 +6,7 @@ from rich.console import Console
 
 from cycode.cli.consts import (
     LICENSE_COMPLIANCE_POLICY_ID,
+    MALICIOUS_PACKAGE_POLICY_ID,
     PACKAGE_VULNERABILITY_POLICY_ID,
     UNMAINTAINED_PACKAGE_POLICY_ID,
 )
@@ -127,3 +128,48 @@ def test_package_vulnerability_still_prints_the_patched_version(printer: TextPri
 
     assert 'First patched version: 4.17.21' in result
     assert 'OSSF' not in result
+
+
+def test_malicious_package_prints_the_advisory_and_the_removal_instruction(
+    printer: TextPrinter, output: io.StringIO
+) -> None:
+    detection = _make_detection(
+        MALICIOUS_PACKAGE_POLICY_ID,
+        package_name='evil-pkg',
+        package_version='1.0.0',
+        threat_id='MAL-2024-1234',
+        advisory_url='https://osv.dev/vulnerability/MAL-2024-1234',
+        remediation_guidelines='Remove this package from your dependencies.',
+    )
+
+    result = _render(printer, output, detection)
+
+    assert 'Advisory: MAL-2024-1234' in result
+    assert 'Remediation: Remove this package from your dependencies.' in result
+
+
+_LONG_REPORT_URL = 'https://app.eu.cycode.com/cli-logs-aggregation/01234567-89ab-cdef-0123-456789abcdef'
+
+
+@pytest.fixture
+def narrow_printer(output: io.StringIO) -> TextPrinter:
+    ctx = MagicMock()
+    ctx.obj = {'scan_type': 'sast', 'show_secret': False}
+    ctx.info_name = 'path'
+    return TextPrinter(ctx, Console(file=output, width=80), Console(stderr=True))
+
+
+def test_report_url_is_not_wrapped_on_a_narrow_console(narrow_printer: TextPrinter, output: io.StringIO) -> None:
+    narrow_printer.print_report_urls([], aggregation_report_url=_LONG_REPORT_URL)
+
+    assert output.getvalue().splitlines() == [f'Report URL: {_LONG_REPORT_URL}']
+
+
+def test_multiple_report_urls_are_not_wrapped_on_a_narrow_console(
+    narrow_printer: TextPrinter, output: io.StringIO
+) -> None:
+    report_urls = [_LONG_REPORT_URL, _LONG_REPORT_URL.replace('abcdef', 'fedcba')]
+
+    narrow_printer.print_report_urls(report_urls)
+
+    assert output.getvalue().splitlines() == ['Report URLs:', *(f'- {url}' for url in report_urls)]
