@@ -1,7 +1,7 @@
 import json
 import os
 from urllib.parse import parse_qs, urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import requests
@@ -14,6 +14,7 @@ from cycode.cli.exceptions.custom_exceptions import (
     CycodeError,
     HttpUnauthorizedError,
     RequestConnectionError,
+    RequestHttpError,
     RequestTimeoutError,
     SlowUploadConnectionError,
 )
@@ -220,3 +221,60 @@ def test_zipped_file_scan_async_slow_upload_error(
 
     with pytest.raises(SlowUploadConnectionError):
         scan_client.zipped_file_scan_async(zip_file=zip_file, scan_type=scan_type, scan_parameters={})
+
+
+def _ai_remediation_url(scan_client: ScanClient, detection_id: UUID) -> str:
+    path = scan_client.get_ai_remediation_path(detection_id.hex)
+    return f'{scan_client.scan_cycode_client.api_url}/{path}'
+
+
+@responses.activate
+@pytest.mark.parametrize('fix', [False, True])
+def test_get_ai_remediation_uses_post_with_body(
+    fix: bool, scan_client: ScanClient, api_token_response: responses.Response
+) -> None:
+    detection_id = uuid4()
+    url = _ai_remediation_url(scan_client, detection_id)
+
+    responses.add(api_token_response)
+    responses.add(responses.POST, url, body='  remediation  ', status=200)
+
+    assert scan_client.get_ai_remediation(detection_id, fix=fix) == 'remediation'
+
+    request = responses.calls[-1].request
+    assert request.method == 'POST'
+    params = json.loads(request.body)['resolving_parameters']
+    assert params['get_diff'] is True
+    assert ('remediation_action' in params) is (not fix)
+
+
+@responses.activate
+@pytest.mark.parametrize('status', [404, 405])
+def test_get_ai_remediation_falls_back_to_get_when_post_unsupported(
+    status: int, scan_client: ScanClient, api_token_response: responses.Response
+) -> None:
+    detection_id = uuid4()
+    url = _ai_remediation_url(scan_client, detection_id)
+
+    responses.add(api_token_response)
+    responses.add(responses.POST, url, status=status, body='nope')
+    responses.add(responses.GET, url, body='legacy', status=200)
+
+    assert scan_client.get_ai_remediation(detection_id) == 'legacy'
+    assert responses.calls[-1].request.method == 'GET'
+    assert json.loads(responses.calls[-1].request.body)['resolving_parameters']['remediation_action']
+
+
+@responses.activate
+def test_get_ai_remediation_does_not_fall_back_on_other_errors(
+    scan_client: ScanClient, api_token_response: responses.Response
+) -> None:
+    detection_id = uuid4()
+    url = _ai_remediation_url(scan_client, detection_id)
+
+    responses.add(api_token_response)
+    responses.add(responses.POST, url, status=500, body='boom')
+
+    with pytest.raises(RequestHttpError):
+        scan_client.get_ai_remediation(detection_id)
+    assert all(c.request.method != 'GET' for c in responses.calls)

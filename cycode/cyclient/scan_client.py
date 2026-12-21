@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from cycode.cyclient.scan_config_base import ScanConfigBase
 
 _DETECTION_RULES_IDS_PER_REQUEST = 50
+_AI_REMEDIATION_POST_UNSUPPORTED_STATUS_CODES = (404, 405)
 
 
 class ScanClient:
@@ -295,9 +296,17 @@ class ScanClient:
         if not fix:
             data['resolving_parameters']['remediation_action'] = 'ReplyWithRemediationDetails'
 
-        response = self.scan_cycode_client.get(
-            url_path=path, json=data, timeout=configuration_manager.get_ai_remediation_timeout_in_seconds()
-        )
+        timeout = configuration_manager.get_ai_remediation_timeout_in_seconds()
+
+        try:
+            response = self.scan_cycode_client.post(url_path=path, body=data, timeout=timeout)
+        except RequestHttpError as e:
+            if e.status_code not in _AI_REMEDIATION_POST_UNSUPPORTED_STATUS_CODES:
+                raise
+
+            logger.debug('POST is not supported by the AI remediation endpoint, falling back to GET')
+            response = self.scan_cycode_client.get(url_path=path, json=data, timeout=timeout)
+
         return response.text.strip()
 
     @staticmethod
