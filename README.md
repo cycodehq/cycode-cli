@@ -760,13 +760,14 @@ For GitHub Copilot, Claude Code, Codex and Cursor, PNG and JPEG images attached 
 Each event is also reported with context about the developer and the machine, so a finding can be attributed
 to the device and user it came from. Some of this is personal data:
 
-- **Device identifiers** — the machine's hostname and hardware serial number.
+- **Device identifiers** — the machine's hostname and hardware serial number. On Linux, a keyed hash of the
+  machine ID (`/etc/machine-id`) is sent instead of the serial number, never the machine ID itself.
 - **User identifiers** — the email address of the user signed in to the AI coding agent, and the local
   operating-system username.
 - **Environment details** — operating system and version, the AI agent, its version and the model in use,
   the contents of the agent's MCP configuration files, and its enabled plugins.
 
-The hardware serial number is cached in a local temporary file, readable only by the user who ran the
+This device identifier is cached in a local temporary file, readable only by the user who ran the
 command, so repeated hook invocations don't re-query the hardware.
 
 If collecting this data is not acceptable in your environment, do not install the guardrails hooks

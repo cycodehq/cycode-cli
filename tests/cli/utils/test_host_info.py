@@ -124,7 +124,36 @@ def test_macos_serial_number_is_parsed_from_ioreg(monkeypatch: pytest.MonkeyPatc
     assert host_info.get_serial_number() == _SERIAL
 
 
-def test_linux_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(host_info.platform, 'system', lambda: 'Linux')
+_MACHINE_ID = '0123456789abcdef0123456789abcdef'
+_HASHED_MACHINE_ID = '97e3190fee36f68a3d6315585f9b0e92'
 
-    assert host_info.get_serial_number() is None
+
+@pytest.mark.parametrize(
+    ('etc', 'dbus', 'expected'),
+    [
+        pytest.param(_MACHINE_ID, None, _HASHED_MACHINE_ID, id='hashed'),
+        pytest.param(f' {_MACHINE_ID.upper()}\n', None, _HASHED_MACHINE_ID, id='trimmed and lower-cased'),
+        pytest.param(None, f'{_MACHINE_ID}\n', _HASHED_MACHINE_ID, id='second file when no first'),
+        pytest.param('\n', _MACHINE_ID, _HASHED_MACHINE_ID, id='second file when first empty'),
+        pytest.param(_MACHINE_ID, 'f' * 32, _HASHED_MACHINE_ID, id='first file wins'),
+        pytest.param('uninitialized\n', _MACHINE_ID, None, id='unset image'),
+        pytest.param('0' * 32, None, None, id='all zeros'),
+        pytest.param(_MACHINE_ID[:31], None, None, id='too short'),
+        pytest.param(f'{_MACHINE_ID}0', None, None, id='too long'),
+        pytest.param(f'{_MACHINE_ID}\n{_MACHINE_ID}', None, None, id='two lines'),
+        pytest.param(f'{_MACHINE_ID[:31]}g', None, None, id='not hex'),
+        pytest.param(None, None, None, id='neither file'),
+    ],
+)
+def test_linux_hashes_the_machine_id_and_caches_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, etc: str | None, dbus: str | None, expected: str | None
+) -> None:
+    paths = (tmp_path / 'etc-machine-id', tmp_path / 'dbus-machine-id')
+    for path, content in zip(paths, (etc, dbus), strict=True):
+        if content is not None:
+            path.write_text(content, encoding='utf-8')
+    monkeypatch.setattr(host_info.platform, 'system', lambda: 'Linux')
+    monkeypatch.setattr(host_info, '_LINUX_MACHINE_ID_PATHS', tuple(map(str, paths)))
+
+    assert host_info.get_serial_number() == expected
+    assert _cache_path(tmp_path).exists() == (expected is not None)

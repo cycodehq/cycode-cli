@@ -1,4 +1,6 @@
 import getpass
+import hashlib
+import hmac
 import os
 import platform
 import re
@@ -26,6 +28,11 @@ if sys.platform == 'win32':
 _SUBPROCESS_TIMEOUT_SEC = 5
 
 _DEVICE_ID_CACHE_FILE_NAME = 'device-id'
+
+# The key and the hash are shared with cycode-epmon: both must give one machine the same ID.
+_LINUX_DEVICE_ID_KEY = b'cycode-device-id'
+_LINUX_MACHINE_ID_PATHS = ('/etc/machine-id', '/var/lib/dbus/machine-id')
+_LINUX_MACHINE_ID_PATTERN = re.compile(r'[0-9a-f]{32}')
 
 _PLATFORM_NAMES = {'Darwin': 'macOS', 'Windows': 'Windows', 'Linux': 'Linux'}
 
@@ -97,7 +104,7 @@ def get_last_login_user() -> str | None:
 
 
 def get_serial_number() -> str | None:
-    # The serial is immutable hardware info, but resolving it shells out (ioreg/WMI)
+    # The serial is immutable machine info, but resolving it can shell out (ioreg/WMI)
     # and this runs in a fresh process per AI hook event - cache it on disk.
     cached = _read_serial_number_cache()
     if cached:
@@ -116,6 +123,8 @@ def _resolve_serial_number() -> str | None:
             return _get_macos_serial_number()
         if system == 'Windows':
             return _get_windows_serial_number()
+        if system == 'Linux':
+            return _get_linux_serial_number()
     except Exception as e:
         logger.debug('Failed to resolve serial number', exc_info=e)
     return None
@@ -176,3 +185,26 @@ def _get_windows_serial_number() -> str | None:
     finally:
         pythoncom.CoUninitialize()
     return None
+
+
+def _get_linux_serial_number() -> str | None:
+    """Identify the machine by a keyed hash of its machine ID.
+
+    The hardware serial is readable by root alone, and the raw machine ID is confidential (machine-id(5)),
+    so neither is sent.
+    """
+    for path in _LINUX_MACHINE_ID_PATHS:
+        machine_id = _read_machine_id(path)
+        if not machine_id:
+            continue
+        if not _LINUX_MACHINE_ID_PATTERN.fullmatch(machine_id) or not machine_id.strip('0'):
+            return None
+        return hmac.new(_LINUX_DEVICE_ID_KEY, machine_id.encode(), hashlib.sha256).hexdigest()[:32]
+    return None
+
+
+def _read_machine_id(path: str) -> str | None:
+    try:
+        return Path(path).read_text(encoding='utf-8', errors='replace').strip().lower()
+    except OSError:
+        return None
