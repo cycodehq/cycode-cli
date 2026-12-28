@@ -15,6 +15,7 @@ _IOREG_OUTPUT = """
 @pytest.fixture(autouse=True)
 def _home_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(Path, 'home', classmethod(lambda _cls: tmp_path))
+    monkeypatch.setattr(host_info, '_LINUX_SAVED_SERIAL_PATH', str(tmp_path / 'saved-serial'))
     return tmp_path
 
 
@@ -157,3 +158,31 @@ def test_linux_hashes_the_machine_id_and_caches_it(
 
     assert host_info.get_serial_number() == expected
     assert _cache_path(tmp_path).exists() == (expected is not None)
+
+
+@pytest.mark.parametrize(
+    ('system', 'saved', 'cached', 'expected'),
+    [
+        pytest.param('Linux', f'{_SERIAL}\n', _HASHED_MACHINE_ID, _SERIAL, id='saved serial replaces the cache'),
+        pytest.param('Linux', f'{_SERIAL}\n', None, _SERIAL, id='saved serial and no cache'),
+        pytest.param('Linux', 'Default string\n', None, _HASHED_MACHINE_ID, id='placeholder'),
+        pytest.param('Linux', ' \n', None, _HASHED_MACHINE_ID, id='empty'),
+        pytest.param('Linux', '0\n', 'CACHED-ID', 'CACHED-ID', id='placeholder keeps the cache'),
+        pytest.param('Linux', None, 'CACHED-ID', 'CACHED-ID', id='no saved serial'),
+        pytest.param('Darwin', f'{_SERIAL}\n', 'CACHED-ID', 'CACHED-ID', id='read on Linux alone'),
+    ],
+)
+def test_serial_number_saved_by_root_comes_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str, saved: str | None, cached: str | None, expected: str
+) -> None:
+    machine_id_path = tmp_path / 'machine-id'
+    for path, content in ((machine_id_path, _MACHINE_ID), (tmp_path / 'saved-serial', saved)):
+        if content is not None:
+            path.write_text(content, encoding='utf-8')
+    if cached is not None:
+        host_info._write_serial_number_cache(cached)
+    monkeypatch.setattr(host_info.platform, 'system', lambda: system)
+    monkeypatch.setattr(host_info, '_LINUX_MACHINE_ID_PATHS', (str(machine_id_path),))
+
+    assert host_info.get_serial_number() == expected
+    assert _cache_path(tmp_path).read_text(encoding='utf-8') == expected

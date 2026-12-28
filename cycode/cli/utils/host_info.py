@@ -29,7 +29,35 @@ _SUBPROCESS_TIMEOUT_SEC = 5
 
 _DEVICE_ID_CACHE_FILE_NAME = 'device-id'
 
-# The key and the hash are shared with cycode-epmon: both must give one machine the same ID.
+# Other Cycode tools on the same machine use the same saved serial, placeholders, key and hash:
+# all of them must give one machine the same ID.
+_LINUX_SAVED_SERIAL_PATH = '/etc/cycode/device-id'
+_PLACEHOLDER_SERIALS = frozenset(
+    {
+        'to be filled by o.e.m.',
+        'to be filled by oem',
+        'default string',
+        'system serial number',
+        'chassis serial number',
+        'serial number',
+        '0',
+        '00000000',
+        '0000000000',
+        '123456789',
+        '0123456789',
+        'none',
+        'null',
+        'not specified',
+        'not applicable',
+        'not available',
+        'n/a',
+        'na',
+        'oem',
+        'o.e.m.',
+        'unknown',
+        'invalid',
+    }
+)
 _LINUX_DEVICE_ID_KEY = b'cycode-device-id'
 _LINUX_MACHINE_ID_PATHS = ('/etc/machine-id', '/var/lib/dbus/machine-id')
 _LINUX_MACHINE_ID_PATTERN = re.compile(r'[0-9a-f]{32}')
@@ -107,13 +135,23 @@ def get_serial_number() -> str | None:
     # The serial is immutable machine info, but resolving it can shell out (ioreg/WMI)
     # and this runs in a fresh process per AI hook event - cache it on disk.
     cached = _read_serial_number_cache()
-    if cached:
-        return cached
-
-    serial = _resolve_serial_number()
-    if serial:
+    serial = _read_saved_serial_number() or cached or _resolve_serial_number()
+    if serial and serial != cached:
+        # A saved serial replaces a cached one: older versions read the cache alone.
         _write_serial_number_cache(serial)
     return serial
+
+
+def _read_saved_serial_number() -> str | None:
+    """Read the hardware serial number that root saved on Linux, where other users can't read the original."""
+    try:
+        if platform.system() != 'Linux':
+            return None
+        serial = Path(_LINUX_SAVED_SERIAL_PATH).read_text(encoding='utf-8', errors='replace').strip()
+    except Exception:
+        return None
+    # An admin may have saved what the firmware reports as is.
+    return None if serial.lower() in _PLACEHOLDER_SERIALS else serial or None
 
 
 def _resolve_serial_number() -> str | None:
@@ -190,8 +228,8 @@ def _get_windows_serial_number() -> str | None:
 def _get_linux_serial_number() -> str | None:
     """Identify the machine by a keyed hash of its machine ID.
 
-    The hardware serial is readable by root alone, and the raw machine ID is confidential (machine-id(5)),
-    so neither is sent.
+    The fallback for a machine where root saved no hardware serial. The raw machine ID is confidential
+    (machine-id(5)), so it is never sent.
     """
     for path in _LINUX_MACHINE_ID_PATHS:
         machine_id = _read_machine_id(path)

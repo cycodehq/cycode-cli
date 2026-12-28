@@ -760,8 +760,9 @@ For GitHub Copilot, Claude Code, Codex and Cursor, PNG and JPEG images attached 
 Each event is also reported with context about the developer and the machine, so a finding can be attributed
 to the device and user it came from. Some of this is personal data:
 
-- **Device identifiers** — the machine's hostname and hardware serial number. On Linux, a keyed hash of the
-  machine ID (`/etc/machine-id`) is sent instead of the serial number, never the machine ID itself.
+- **Device identifiers** — the machine's hostname and hardware serial number. On Linux only root can read the
+  serial number, so it is sent only from machines where root saved it in `/etc/cycode/device-id` (see below).
+  Other Linux machines send a keyed hash of the machine ID (`/etc/machine-id`), never the machine ID itself.
 - **User identifiers** — the email address of the user signed in to the AI coding agent, and the local
   operating-system username.
 - **Environment details** — operating system and version, the AI agent, its version and the model in use,
@@ -769,6 +770,17 @@ to the device and user it came from. Some of this is personal data:
 
 This device identifier is cached in a local temporary file, readable only by the user who ran the
 command, so repeated hook invocations don't re-query the hardware.
+
+To identify Linux machines by their hardware serial number, as other device management and security tools do,
+run this as root on each machine:
+
+```bash
+install -D -m 0644 /sys/class/dmi/id/product_serial /etc/cycode/device-id
+```
+
+Every local user can then read the serial number. Do not capture a machine image after running it: every clone
+would report the same serial number until the command runs there. An empty file or a firmware placeholder, such as
+`Default string`, is ignored.
 
 If collecting this data is not acceptable in your environment, do not install the guardrails hooks
 (`cycode ai-guardrails uninstall` removes hooks that are already installed).
