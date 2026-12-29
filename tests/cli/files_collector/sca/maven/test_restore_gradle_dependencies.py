@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -5,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import typer
 
+from cycode.cli.exceptions.custom_exceptions import FileCollectionError
 from cycode.cli.files_collector.sca.maven.restore_gradle_dependencies import (
     BUILD_GRADLE_DEP_TREE_FILE_NAME,
     BUILD_GRADLE_FILE_NAME,
@@ -14,9 +16,11 @@ from cycode.cli.files_collector.sca.maven.restore_gradle_dependencies import (
     GRADLEW_FILE_NAME,
     RestoreGradleDependencies,
 )
+from cycode.cli.files_collector.sca.sca_file_collector import _add_dependencies_tree_documents
 from cycode.cli.models import Document
 
 _BASE_MODULE = 'cycode.cli.files_collector.sca.base_restore_dependencies'
+_REPORT_MODULE = 'cycode.cli.files_collector.sca.maven.gradle_sub_projects_report'
 _GRADLE_MODULE = 'cycode.cli.files_collector.sca.maven.restore_gradle_dependencies'
 
 
@@ -312,3 +316,140 @@ class TestCleanup:
 
         assert result is not None
         assert not output_path.exists(), f'{BUILD_GRADLE_DEP_TREE_FILE_NAME} must be deleted after restore'
+
+
+_TREE = "compileClasspath - Compile classpath for source set 'main'.\n\\--- {}"
+_NO_DEPENDENCIES = 'No configurations'
+
+
+class TestSubProjectsReport:
+    """Sub-projects restored from one Gradle run, mostly ones without a build file of their own."""
+
+    @staticmethod
+    def _collect(
+        tmp_path: Path,
+        projects: list[tuple[str, str, str | None]],
+        *,
+        exit_ok: bool = True,
+        **ctx_obj: bool,
+    ) -> dict[str, str]:
+        """Scan the root build.gradle, with Gradle reporting `projects`: (project path, directory, report)."""
+        (tmp_path / BUILD_GRADLE_FILE_NAME).touch()
+        for _, directory, _ in projects:
+            (tmp_path / directory).mkdir(parents=True, exist_ok=True)
+
+        def fake_shell(command: list[str], **_: object) -> str | None:
+            output_dir = Path(command[command.index('-I') + 1]).parent
+            index = []
+            for i, (path, directory, report) in enumerate(projects):
+                index.append({'path': path, 'dir': str(tmp_path / directory), 'report': f'report-{i}.txt'})
+                if report is not None:
+                    (output_dir / f'report-{i}.txt').write_text(report)
+            (output_dir / 'index.json').write_text(json.dumps(index))
+            return '' if exit_ok else None
+
+        ctx = MagicMock(spec=typer.Context)
+        ctx.obj = {'monitor': False, 'gradle_all_sub_projects': True, **ctx_obj}
+        ctx.params = {'path': str(tmp_path)}
+        documents = [
+            Document(
+                str(file.relative_to(tmp_path)) if ctx_obj.get('monitor') else str(file), '', absolute_path=str(file)
+            )
+            for file in sorted(tmp_path.rglob(BUILD_GRADLE_FILE_NAME))
+        ]
+        with (
+            patch(f'{_GRADLE_MODULE}.shell', return_value=_PROJECTS_OUTPUT_WITHOUT_LOCATIONS),
+            patch(f'{_REPORT_MODULE}.shell', side_effect=fake_shell) as report_shell,
+            patch(f'{_BASE_MODULE}.shell', return_value=None),
+        ):
+            _add_dependencies_tree_documents(ctx, documents)
+
+        report_shell.assert_called_once()
+        assert report_shell.call_args.kwargs['timeout'] == 180 * 3
+        return {
+            Path(document.path).relative_to('' if ctx_obj.get('monitor') else tmp_path).as_posix(): document.content
+            for document in documents
+        }
+
+    @pytest.mark.parametrize('monitor', [False, True])
+    def test_sub_project_without_build_file_is_reported(self, tmp_path: Path, monitor: bool) -> None:
+        tree = _TREE.format('org.example:lib:1.0')
+        documents = self._collect(
+            tmp_path, [(':', '', _NO_DEPENDENCIES), (':server:proxy', 'server/proxy', tree)], monitor=monitor
+        )
+
+        assert documents[f'server/proxy/{BUILD_GRADLE_DEP_TREE_FILE_NAME}'] == tree
+        assert ':server:proxy' in documents[f'server/proxy/{BUILD_GRADLE_FILE_NAME}']
+        assert list((tmp_path / 'server' / 'proxy').iterdir()) == []
+
+    def test_nested_and_remapped_build_files_are_restored_without_locations(self, tmp_path: Path) -> None:
+        for directory in ('a/b', 'elsewhere/impl'):
+            (tmp_path / directory).mkdir(parents=True)
+            (tmp_path / directory / BUILD_GRADLE_FILE_NAME).touch()
+
+        documents = self._collect(
+            tmp_path,
+            [
+                (':', '', _NO_DEPENDENCIES),
+                (':a:b', 'a/b', _TREE.format('org.example:nested:1.0')),
+                (':moved', 'elsewhere/impl', _TREE.format('org.example:moved:1.0')),
+            ],
+        )
+
+        assert 'org.example:nested' in documents[f'a/b/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert 'org.example:moved' in documents[f'elsewhere/impl/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert documents[f'a/b/{BUILD_GRADLE_FILE_NAME}'] == ''
+
+    def test_project_without_dependencies_is_not_added(self, tmp_path: Path) -> None:
+        documents = self._collect(tmp_path, [(':', '', _NO_DEPENDENCIES), (':group', 'group', _NO_DEPENDENCIES)])
+
+        assert set(documents) == {BUILD_GRADLE_FILE_NAME, BUILD_GRADLE_DEP_TREE_FILE_NAME}
+
+    def test_failed_project_does_not_hide_the_others(self, tmp_path: Path) -> None:
+        documents = self._collect(
+            tmp_path,
+            [(':', '', _NO_DEPENDENCIES), (':bad', 'bad', None), (':ok', 'ok', _TREE.format('org.example:lib:1.0'))],
+            exit_ok=False,
+        )
+
+        assert f'ok/{BUILD_GRADLE_DEP_TREE_FILE_NAME}' in documents
+        assert f'bad/{BUILD_GRADLE_DEP_TREE_FILE_NAME}' not in documents
+
+    def test_failed_project_stops_the_scan_with_stop_on_error(self, tmp_path: Path) -> None:
+        with pytest.raises(FileCollectionError, match=':bad'):
+            self._collect(tmp_path, [(':', '', _NO_DEPENDENCIES), (':bad', 'bad', None)], stop_on_error=True)
+
+    def test_cycodeignore_applies_to_generated_documents(self, tmp_path: Path) -> None:
+        (tmp_path / '.cycodeignore').write_text('ignored/\n')
+        tree = _TREE.format('org.example:lib:1.0')
+        documents = self._collect(
+            tmp_path, [(':', '', _NO_DEPENDENCIES), (':ignored', 'ignored', tree), (':kept', 'kept', tree)]
+        )
+
+        assert f'kept/{BUILD_GRADLE_FILE_NAME}' in documents
+        assert not any(path.startswith('ignored/') for path in documents)
+
+    def test_user_provided_tree_wins(self, tmp_path: Path) -> None:
+        (tmp_path / 'a').mkdir()
+        (tmp_path / 'a' / BUILD_GRADLE_DEP_TREE_FILE_NAME).write_text(_TREE.format('org.example:provided:1.0'))
+        documents = self._collect(
+            tmp_path, [(':', '', _NO_DEPENDENCIES), (':a', 'a', _TREE.format('org.example:resolved:1.0'))]
+        )
+
+        assert 'org.example:provided' in documents[f'a/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+
+    def test_falls_back_to_a_run_per_manifest_when_the_report_fails(self, tmp_path: Path) -> None:
+        restore = _sub_projects_restore(tmp_path, _PROJECTS_OUTPUT_WITH_LOCATIONS)
+        manifest = tmp_path / 'a' / BUILD_GRADLE_FILE_NAME
+        manifest.parent.mkdir()
+        manifest.touch()
+
+        with (
+            patch(f'{_REPORT_MODULE}.shell', side_effect=typer.Abort('timed out')),
+            patch(f'{_BASE_MODULE}.shell', return_value='tree') as shell,
+        ):
+            document = restore.restore(Document(str(manifest), '', absolute_path=str(manifest)))
+            assert restore.get_additional_documents() == []
+
+        assert document.content == 'tree'
+        assert shell.call_args.kwargs['command'][1] == ':a:dependencies'

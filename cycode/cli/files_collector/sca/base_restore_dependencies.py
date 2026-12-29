@@ -69,6 +69,10 @@ class BaseRestoreDependencies(ABC):
     def restore(self, document: Document) -> Document | None:
         return self.try_restore_dependencies(document)
 
+    def get_additional_documents(self) -> list[Document]:
+        """Return documents of projects that no scanned manifest represents."""
+        return []
+
     def get_manifest_file_path(self, document: Document) -> str:
         return (
             join_paths(get_path_from_context(self.ctx), document.path) if self.ctx.obj.get('monitor') else document.path
