@@ -188,10 +188,13 @@ class TestSubProjectCommands:
             [GRADLE_EXECUTABLE, 'dependencies', '-q', '--console', 'plain']
         ]
 
-    def test_manifest_outside_the_build_is_skipped(self, tmp_path: Path) -> None:
+    def test_manifest_outside_the_build_is_restored_on_its_own(self, tmp_path: Path) -> None:
         restore = _sub_projects_restore(tmp_path, _PROJECTS_OUTPUT_WITH_LOCATIONS)
+        directory = tmp_path / 'buildSrc'
 
-        assert restore.get_commands(str(tmp_path / 'implementation' / BUILD_GRADLE_FILE_NAME)) == []
+        assert restore.get_commands(str(directory / BUILD_GRADLE_FILE_NAME)) == [
+            [GRADLE_EXECUTABLE, '-p', str(directory.resolve()), 'dependencies', '-q', '--console', 'plain']
+        ]
 
     def test_relative_manifest_path_is_resolved(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         restore = _sub_projects_restore(tmp_path, _PROJECTS_OUTPUT_WITH_LOCATIONS)
@@ -242,7 +245,9 @@ class TestSubProjectCommands:
             [GRADLE_EXECUTABLE, 'dependencies', '-q', '--console', 'plain']
         ]
         remapped = tmp_path / 'components' / 'services' / 'tenant' / 'implementation' / BUILD_GRADLE_FILE_NAME
-        assert restore.get_commands(str(remapped)) == []
+        assert restore.get_commands(str(remapped)) == [
+            [GRADLE_EXECUTABLE, '-p', str(remapped.resolve().parent), 'dependencies', '-q', '--console', 'plain']
+        ]
 
 
 class TestCleanup:
@@ -453,3 +458,131 @@ class TestSubProjectsReport:
 
         assert document.content == 'tree'
         assert shell.call_args.kwargs['command'][1] == ':a:dependencies'
+
+
+class TestOtherBuilds:
+    """Builds that are not part of the one at the scan root: buildSrc, included builds and separate builds."""
+
+    @staticmethod
+    def _scan(
+        tmp_path: Path, builds: dict[str, list[tuple[str, str, str]]], **ctx_obj: bool
+    ) -> tuple[dict[str, str], list[str], list[list[str]]]:
+        """Scan every build.gradle. `builds` maps a build directory to its (project path, directory, report) list.
+
+        Returns the documents, the directories a report ran in, and the commands that ran for one manifest.
+        """
+        report_dirs = []
+        manifest_commands = []
+
+        def fake_report_shell(command: list[str], working_directory: str, **_: object) -> str | None:
+            build = Path(working_directory).resolve().relative_to(tmp_path.resolve()).as_posix()
+            report_dirs.append(build)
+            if build not in builds:
+                return None
+            output_dir = Path(command[command.index('-I') + 1]).parent
+            index = []
+            for i, (path, directory, report) in enumerate(builds[build]):
+                index.append({'path': path, 'dir': str(tmp_path / directory), 'report': f'report-{i}.txt'})
+                (output_dir / f'report-{i}.txt').write_text(report)
+            (output_dir / 'index.json').write_text(json.dumps(index))
+            return ''
+
+        def fake_manifest_shell(command: list[str], **_: object) -> str:
+            manifest_commands.append(command)
+            return _TREE.format('org.example:own-run:1.0')
+
+        ctx = MagicMock(spec=typer.Context)
+        ctx.obj = {'monitor': False, 'gradle_all_sub_projects': True, 'stop_on_error': True, **ctx_obj}
+        ctx.params = {'path': str(tmp_path)}
+        documents = [
+            Document(str(file), '', absolute_path=str(file)) for file in sorted(tmp_path.rglob(BUILD_GRADLE_FILE_NAME))
+        ]
+        with (
+            patch(f'{_GRADLE_MODULE}.shell', return_value=_PROJECTS_OUTPUT_WITHOUT_LOCATIONS),
+            patch(f'{_REPORT_MODULE}.shell', side_effect=fake_report_shell),
+            patch(f'{_BASE_MODULE}.shell', side_effect=fake_manifest_shell),
+        ):
+            _add_dependencies_tree_documents(ctx, documents)
+
+        contents = {Path(document.path).relative_to(tmp_path).as_posix(): document.content for document in documents}
+        return contents, report_dirs, manifest_commands
+
+    @staticmethod
+    def _touch(tmp_path: Path, *files: str) -> None:
+        for file in files:
+            (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / file).touch()
+
+    def test_build_src_without_settings_is_restored(self, tmp_path: Path) -> None:
+        self._touch(tmp_path, 'settings.gradle', 'build.gradle', 'buildSrc/build.gradle')
+
+        documents, report_dirs, commands = self._scan(tmp_path, {'.': [(':', '', _NO_DEPENDENCIES)]})
+
+        assert 'org.example:own-run' in documents[f'buildSrc/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert report_dirs == ['.']
+        assert [command[1:3] for command in commands] == [['-p', str((tmp_path / 'buildSrc').resolve())]]
+
+    @pytest.mark.parametrize('settings_file', ['settings.gradle', 'settings.gradle.kts'])
+    def test_included_build_is_restored_with_its_sub_projects(self, tmp_path: Path, settings_file: str) -> None:
+        self._touch(tmp_path, 'settings.gradle', 'build.gradle', f'libs/{settings_file}', 'libs/build.gradle')
+        (tmp_path / 'libs' / 'a').mkdir()
+
+        documents, report_dirs, commands = self._scan(
+            tmp_path,
+            {
+                '.': [(':', '', _NO_DEPENDENCIES)],
+                'libs': [
+                    (':', 'libs', _TREE.format('org.example:libs:1.0')),
+                    (':a', 'libs/a', _TREE.format('org.example:a:1.0')),
+                ],
+            },
+        )
+
+        assert 'org.example:libs' in documents[f'libs/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert 'org.example:a' in documents[f'libs/a/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert report_dirs == ['.', 'libs']
+        assert commands == []
+
+    def test_separate_builds_are_restored_once_each(self, tmp_path: Path) -> None:
+        self._touch(
+            tmp_path, 'a/settings.gradle', 'a/build.gradle', 'a/x/build.gradle', 'b/settings.gradle', 'b/build.gradle'
+        )
+
+        documents, report_dirs, commands = self._scan(
+            tmp_path,
+            {
+                'a': [
+                    (':', 'a', _TREE.format('org.example:a:1.0')),
+                    (':x', 'a/x', _TREE.format('org.example:x:1.0')),
+                ],
+                'b': [(':', 'b', _TREE.format('org.example:b:1.0'))],
+            },
+        )
+
+        for directory, name in (('a', 'a'), ('a/x', 'x'), ('b', 'b')):
+            assert f'org.example:{name}:' in documents[f'{directory}/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert report_dirs == ['.', 'a', 'b']
+        assert commands == []
+
+    def test_other_build_falls_back_to_its_own_run_when_the_report_fails(self, tmp_path: Path) -> None:
+        self._touch(tmp_path, 'settings.gradle', 'build.gradle', 'libs/settings.gradle', 'libs/build.gradle')
+
+        documents, _, commands = self._scan(tmp_path, {'.': [(':', '', _NO_DEPENDENCIES)]})
+
+        assert 'org.example:own-run' in documents[f'libs/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert [command[1:3] for command in commands] == [['-p', str((tmp_path / 'libs').resolve())]]
+
+
+def test_wrapper_path_is_absolute_for_a_relative_scan_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wrapper = GRADLEW_BAT_FILE_NAME if sys.platform == 'win32' else GRADLEW_FILE_NAME
+    (tmp_path / 'repo').mkdir()
+    (tmp_path / 'repo' / wrapper).touch()
+    monkeypatch.chdir(tmp_path)
+    ctx = MagicMock(spec=typer.Context)
+    ctx.obj = {}
+    ctx.params = {'path': 'repo'}
+
+    executable = RestoreGradleDependencies(ctx, is_git_diff=False, command_timeout=30).gradle_executable
+
+    assert Path(executable).is_absolute()
+    assert Path(executable).samefile(tmp_path / 'repo' / wrapper)
