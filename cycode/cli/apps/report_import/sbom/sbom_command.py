@@ -34,6 +34,31 @@ def _warn_about_ignored_options(ctx: typer.Context, options: dict[str, str | lis
         )
 
 
+def _import_sbom(ctx: typer.Context, import_parameters: ImportSbomParameters, path: Path) -> None:
+    client = get_import_sbom_cycode_client(ctx)
+
+    try:
+        sbom_id = client.request_sbom_import_execution(import_parameters, path)
+        _print_success(ctx, 'SBOM imported successfully', sbom_id)
+    except Exception as e:
+        handle_import_sbom_exception(ctx, e)
+
+
+def _replace_sbom(ctx: typer.Context, sbom_id: str, path: Path) -> None:
+    client = get_import_sbom_cycode_client(ctx)
+
+    try:
+        new_sbom_id = client.request_sbom_replace_execution(sbom_id, path)
+        _print_success(ctx, 'SBOM replaced successfully. Use the new ID for the next replace', new_sbom_id)
+    except Exception as e:
+        handle_import_sbom_exception(ctx, e)
+
+
+def _print_success(ctx: typer.Context, message: str, sbom_id: str | None) -> None:
+    data = {'id': sbom_id} if sbom_id else None
+    ctx.obj['console_printer'].print_result(CliResult(success=True, message=message, data=data))
+
+
 def sbom_command(
     ctx: typer.Context,
     path: Annotated[
@@ -92,9 +117,7 @@ def sbom_command(
     ] = None,
 ) -> None:
     """Import SBOM, or replace the file of an imported SBOM with --id."""
-    if sbom_id is None:
-        _require_options(ctx, {'--name': sbom_name, '--vendor': vendor})
-    else:
+    if sbom_id is not None:
         _warn_about_ignored_options(
             ctx,
             {
@@ -105,32 +128,15 @@ def sbom_command(
                 '--business-impact': business_impact,
             },
         )
+        _replace_sbom(ctx, sbom_id, path)
+        return
 
-    client = get_import_sbom_cycode_client(ctx)
-
-    try:
-        if not path.exists():
-            from errno import ENOENT
-            from os import strerror
-
-            raise FileNotFoundError(ENOENT, strerror(ENOENT), path.absolute())
-
-        if sbom_id is None:
-            import_parameters = ImportSbomParameters(
-                Name=sbom_name,
-                Vendor=vendor,
-                BusinessImpact=business_impact,
-                Labels=labels,
-                Owners=owners,
-            )
-            result_id = client.request_sbom_import_execution(import_parameters, path)
-            message = 'SBOM imported successfully'
-        else:
-            result_id = client.request_sbom_replace_execution(sbom_id, path)
-            message = 'SBOM replaced successfully. Use the new ID for the next replace'
-
-        ctx.obj['console_printer'].print_result(
-            CliResult(success=True, message=message, data={'id': result_id} if result_id else None)
-        )
-    except Exception as e:
-        handle_import_sbom_exception(ctx, e)
+    _require_options(ctx, {'--name': sbom_name, '--vendor': vendor})
+    import_parameters = ImportSbomParameters(
+        Name=sbom_name,
+        Vendor=vendor,
+        BusinessImpact=business_impact,
+        Labels=labels,
+        Owners=owners,
+    )
+    _import_sbom(ctx, import_parameters, path)

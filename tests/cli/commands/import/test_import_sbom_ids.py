@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
 
@@ -18,6 +19,13 @@ from tests.conftest import _CLIENT_ID, _CLIENT_SECRET, CLI_ENV_VARS
 _SBOM_ID = 'team/my sbom [v1]? 100%::7c9e6679-7425-40de-944b-e07fc1f90ae7'
 _NEW_SBOM_ID = 'team/my sbom [v1]? 100%::16fd2706-8baf-433b-82eb-8c7fada847da'
 _SBOM_CONTENT = '{"sbom": "content"}'
+
+
+@pytest.fixture(autouse=True)
+def mocked_api(api_token_response: responses.Response) -> Iterator[None]:
+    with responses.mock:
+        responses.add(api_token_response)
+        yield
 
 
 @pytest.fixture
@@ -52,9 +60,7 @@ def _run_replace(path: Path, *options: str, output: str = 'text', sbom_id: str =
     return CliRunner().invoke(app, args, env=CLI_ENV_VARS)
 
 
-@responses.activate
-def test_import_prints_id(api_token_response: responses.Response, import_url: str, sbom_file: Path) -> None:
-    responses.add(api_token_response)
+def test_import_prints_id(import_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, import_url, json={'id': _SBOM_ID}, status=201)
 
     result = _run_import(sbom_file)
@@ -63,9 +69,7 @@ def test_import_prints_id(api_token_response: responses.Response, import_url: st
     assert f'- id: {_SBOM_ID}\n' in result.output
 
 
-@responses.activate
-def test_import_json_output(api_token_response: responses.Response, import_url: str, sbom_file: Path) -> None:
-    responses.add(api_token_response)
+def test_import_json_output(import_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, import_url, json={'id': _SBOM_ID}, status=201)
 
     result = _run_import(sbom_file, output='json')
@@ -77,11 +81,7 @@ def test_import_json_output(api_token_response: responses.Response, import_url: 
     }
 
 
-@responses.activate
-def test_import_succeeds_when_server_returns_no_id(
-    api_token_response: responses.Response, import_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_import_succeeds_when_server_returns_no_id(import_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, import_url, body='', status=201)
 
     result = _run_import(sbom_file)
@@ -91,7 +91,6 @@ def test_import_succeeds_when_server_returns_no_id(
     assert 'id:' not in result.output
 
 
-@responses.activate
 @pytest.mark.parametrize(
     ('body', 'expected'),
     [
@@ -104,9 +103,8 @@ def test_import_succeeds_when_server_returns_no_id(
     ],
 )
 def test_import_shows_why_the_sbom_was_rejected(
-    api_token_response: responses.Response, import_url: str, sbom_file: Path, body: dict | str, expected: str
+    import_url: str, sbom_file: Path, body: dict | str, expected: str
 ) -> None:
-    responses.add(api_token_response)
     responses.add(responses.POST, import_url, body=body if isinstance(body, str) else json.dumps(body), status=400)
 
     result = _run_import(sbom_file, output='json')
@@ -118,11 +116,7 @@ def test_import_shows_why_the_sbom_was_rejected(
     assert 'cycode scan' not in message
 
 
-@responses.activate
-def test_replace_sends_only_the_file_and_prints_new_id(
-    api_token_response: responses.Response, replace_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_replace_sends_only_the_file_and_prints_new_id(replace_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, replace_url, json={'id': _NEW_SBOM_ID}, status=200)
 
     result = _run_replace(sbom_file)
@@ -136,9 +130,7 @@ def test_replace_sends_only_the_file_and_prints_new_id(
     assert _SBOM_CONTENT.encode() in request.body
 
 
-@responses.activate
-def test_replace_unknown_id(api_token_response: responses.Response, replace_url: str, sbom_file: Path) -> None:
-    responses.add(api_token_response)
+def test_replace_unknown_id(replace_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, replace_url, body='Imported SBOM was not found', status=404)
 
     result = _run_replace(sbom_file, output='json')
@@ -149,11 +141,7 @@ def test_replace_unknown_id(api_token_response: responses.Response, replace_url:
     assert 'Imported SBOM was not found' in error['message']
 
 
-@responses.activate
-def test_replace_without_new_id_in_response_is_an_error(
-    api_token_response: responses.Response, replace_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_replace_without_new_id_in_response_is_an_error(replace_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, replace_url, body='', status=200)
 
     result = _run_replace(sbom_file, output='json')
@@ -171,11 +159,7 @@ def test_replace_rejects_blank_id(sbom_file: Path) -> None:
     assert 'cannot be empty' in result.output
 
 
-@responses.activate
-def test_timeout_warns_that_the_import_may_have_finished(
-    api_token_response: responses.Response, import_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_timeout_warns_that_the_import_may_have_finished(import_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, import_url, body=requests.exceptions.ReadTimeout())
 
     result = _run_import(sbom_file, output='json')
@@ -186,9 +170,7 @@ def test_timeout_warns_that_the_import_may_have_finished(
     assert 'may still have imported' in error['message']
 
 
-@responses.activate
 def test_failed_uploads_are_sent_once(
-    api_token_response: responses.Response,
     client: ImportSbomClient,
     import_url: str,
     replace_url: str,
@@ -197,7 +179,6 @@ def test_failed_uploads_are_sent_once(
 ) -> None:
     # Retries are off under pytest, so turn them on to see that uploads opt out.
     monkeypatch.setattr(cycode_client_base, '_should_retry_exception', lambda _: True)
-    responses.add(api_token_response)
     responses.add(responses.POST, import_url, status=503)
     responses.add(responses.POST, replace_url, status=503)
 
@@ -210,13 +191,9 @@ def test_failed_uploads_are_sent_once(
     assert responses.assert_call_count(replace_url, 1)
 
 
-@responses.activate
-def test_file_is_sent_again_after_token_refresh(
-    api_token_response: responses.Response, client: ImportSbomClient, replace_url: str, sbom_file: Path
-) -> None:
+def test_file_is_sent_again_after_token_refresh(client: ImportSbomClient, replace_url: str, sbom_file: Path) -> None:
     from cycode.cyclient.base_token_auth_client import _NGINX_PLAIN_ERRORS
 
-    responses.add(api_token_response)
     responses.add(responses.POST, replace_url, body=_NGINX_PLAIN_ERRORS[0], status=200)
     responses.add(responses.POST, replace_url, json={'id': _NEW_SBOM_ID}, status=200)
 
@@ -224,11 +201,7 @@ def test_file_is_sent_again_after_token_refresh(
     assert _SBOM_CONTENT.encode() in responses.calls[-1].request.body
 
 
-@responses.activate
-def test_import_leaves_the_default_business_impact_to_the_server(
-    api_token_response: responses.Response, import_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_import_leaves_the_default_business_impact_to_the_server(import_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, import_url, json={'id': _SBOM_ID}, status=201)
 
     _run_import(sbom_file)
@@ -246,11 +219,7 @@ def test_import_without_id_requires_name_and_vendor(sbom_file: Path, options: li
     assert f"Missing option '{missing}'" in click.unstyle(result.output)
 
 
-@responses.activate
-def test_replace_ignores_other_options_with_a_warning(
-    api_token_response: responses.Response, replace_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_replace_ignores_other_options_with_a_warning(replace_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, replace_url, json={'id': _NEW_SBOM_ID}, status=200)
 
     # The owner lookup is not mocked, so the command fails if it looks the owner up.
@@ -263,11 +232,7 @@ def test_replace_ignores_other_options_with_a_warning(
     assert responses.calls[-1].request.body.count(b'Content-Disposition') == 1
 
 
-@responses.activate
-def test_replace_without_other_options_does_not_warn(
-    api_token_response: responses.Response, replace_url: str, sbom_file: Path
-) -> None:
-    responses.add(api_token_response)
+def test_replace_without_other_options_does_not_warn(replace_url: str, sbom_file: Path) -> None:
     responses.add(responses.POST, replace_url, json={'id': _NEW_SBOM_ID}, status=200)
 
     assert 'Warning' not in _run_replace(sbom_file).stderr

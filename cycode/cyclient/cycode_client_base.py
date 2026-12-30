@@ -238,6 +238,7 @@ class CycodeClientBase:
         headers: dict | None = None,
         without_auth: bool = False,
         hide_response_content_log: bool = False,
+        *,  # _should_retry_request sees retry_on_failure only when it is passed by keyword
         retry_on_failure: bool = True,  # read by _should_retry_request; False for requests that are unsafe to repeat
         **kwargs,
     ) -> Response:
