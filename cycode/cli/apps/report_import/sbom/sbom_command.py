@@ -1,12 +1,37 @@
 from pathlib import Path
 from typing import Annotated
 
+import click
 import typer
 
 from cycode.cli.cli_types import BusinessImpactOption
-from cycode.cli.exceptions.handle_report_sbom_errors import handle_report_exception
+from cycode.cli.exceptions.handle_import_sbom_errors import handle_import_sbom_exception
+from cycode.cli.models import CliResult
 from cycode.cli.utils.get_api_client import get_import_sbom_cycode_client
 from cycode.cyclient.import_sbom_client import ImportSbomParameters
+
+
+def _validate_sbom_id(sbom_id: str | None) -> str | None:
+    if sbom_id is not None and not sbom_id.strip():
+        raise typer.BadParameter('The SBOM ID cannot be empty.')
+    return sbom_id
+
+
+def _require_options(ctx: typer.Context, options: dict[str, str | None]) -> None:
+    for option, value in options.items():
+        if value is None:
+            raise click.MissingParameter(ctx=ctx, param_type='option', param_hint=f"'{option}'")
+
+
+def _warn_about_ignored_options(ctx: typer.Context, options: dict[str, str | list[str] | None]) -> None:
+    ignored_options = [option for option, value in options.items() if value]
+    if ignored_options:
+        # stderr keeps the JSON output valid
+        ctx.obj['console_printer'].console_err.print(
+            f'[yellow]Warning: {", ".join(ignored_options)} ignored. '
+            'With --id only the file is replaced, and the other details of the SBOM stay the same.[/]',
+            highlight=False,
+        )
 
 
 def sbom_command(
@@ -18,11 +43,27 @@ def sbom_command(
         ),
     ],
     sbom_name: Annotated[
-        str, typer.Option('--name', '-n', help='SBOM Name.', case_sensitive=False, show_default=False)
-    ],
+        str | None,
+        typer.Option(
+            '--name', '-n', help='SBOM Name. Required unless --id is set.', case_sensitive=False, show_default=False
+        ),
+    ] = None,
     vendor: Annotated[
-        str, typer.Option('--vendor', '-v', help='Vendor Name.', case_sensitive=False, show_default=False)
-    ],
+        str | None,
+        typer.Option(
+            '--vendor', '-v', help='Vendor Name. Required unless --id is set.', case_sensitive=False, show_default=False
+        ),
+    ] = None,
+    sbom_id: Annotated[
+        str | None,
+        typer.Option(
+            '--id',
+            help='ID of an imported SBOM. Replaces the file of that SBOM instead of importing a new one. '
+            'The SBOM gets a new ID.',
+            show_default=False,
+            callback=_validate_sbom_id,
+        ),
+    ] = None,
     labels: Annotated[
         list[str] | None,
         typer.Option(
@@ -40,26 +81,32 @@ def sbom_command(
         ),
     ] = None,
     business_impact: Annotated[
-        BusinessImpactOption,
+        BusinessImpactOption | None,
         typer.Option(
             '--business-impact',
             '-b',
-            help='Business Impact.',
+            help='Business Impact. Cycode uses Low if it is not set.',
             case_sensitive=True,
-            show_default=True,
+            show_default=False,
         ),
-    ] = BusinessImpactOption.MEDIUM,
+    ] = None,
 ) -> None:
-    """Import SBOM."""
-    client = get_import_sbom_cycode_client(ctx)
+    """Import SBOM, or replace the file of an imported SBOM with --id."""
+    if sbom_id is None:
+        _require_options(ctx, {'--name': sbom_name, '--vendor': vendor})
+    else:
+        _warn_about_ignored_options(
+            ctx,
+            {
+                '--name': sbom_name,
+                '--vendor': vendor,
+                '--label': labels,
+                '--owner': owners,
+                '--business-impact': business_impact,
+            },
+        )
 
-    import_parameters = ImportSbomParameters(
-        Name=sbom_name,
-        Vendor=vendor,
-        BusinessImpact=business_impact,
-        Labels=labels,
-        Owners=owners,
-    )
+    client = get_import_sbom_cycode_client(ctx)
 
     try:
         if not path.exists():
@@ -68,6 +115,22 @@ def sbom_command(
 
             raise FileNotFoundError(ENOENT, strerror(ENOENT), path.absolute())
 
-        client.request_sbom_import_execution(import_parameters, path)
+        if sbom_id is None:
+            import_parameters = ImportSbomParameters(
+                Name=sbom_name,
+                Vendor=vendor,
+                BusinessImpact=business_impact,
+                Labels=labels,
+                Owners=owners,
+            )
+            result_id = client.request_sbom_import_execution(import_parameters, path)
+            message = 'SBOM imported successfully'
+        else:
+            result_id = client.request_sbom_replace_execution(sbom_id, path)
+            message = 'SBOM replaced successfully. Use the new ID for the next replace'
+
+        ctx.obj['console_printer'].print_result(
+            CliResult(success=True, message=message, data={'id': result_id} if result_id else None)
+        )
     except Exception as e:
-        handle_report_exception(ctx, e)
+        handle_import_sbom_exception(ctx, e)
