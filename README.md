@@ -1653,6 +1653,18 @@ To read the ID in a script, use the JSON output:
 NEW_SBOM_ID=$(cycode --output json import sbom --id "$SBOM_ID" /path/to/sbom.json | jq -re '.data.id') && SBOM_ID=$NEW_SBOM_ID
 ```
 
+### Import Errors in JSON Output
+
+If Cycode rejects the SBOM and gives a reason code, the JSON output has it in `api_error_code`. Without a reason code, the field is left out.
+
+```json
+{
+  "error": "cycode_error",
+  "message": "Cycode was unable to import this SBOM (...)",
+  "api_error_code": "empty_sbom"
+}
+```
+
 # Scan Logs
 
 All CLI scans are logged in Cycode. The logs can be found under Settings > CLI Logs.

@@ -17,6 +17,7 @@ def handle_import_sbom_exception(ctx: typer.Context, err: Exception) -> NoReturn
         RequestHttpError: CliError(
             code='cycode_error',
             message='Cycode was unable to import this SBOM',
+            api_error_code=getattr(err, 'api_error_code', None),
         ),
         RequestTimeoutError: CliError(
             code='timeout_error',

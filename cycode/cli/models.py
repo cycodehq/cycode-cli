@@ -47,10 +47,11 @@ class CliError(NamedTuple):
     code: str
     message: str
     soft_fail: bool = False
+    # The reason the Cycode API gave for rejecting the request, e.g. "empty_sbom"; `code` is the CLI's own code
+    api_error_code: str | None = None
 
     def enrich(self, additional_message: str) -> 'CliError':
-        message = f'{self.message} ({additional_message})'
-        return CliError(self.code, message, self.soft_fail)
+        return self._replace(message=f'{self.message} ({additional_message})')
 
 
 CliErrors = dict[type[BaseException], CliError]

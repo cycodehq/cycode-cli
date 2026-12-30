@@ -81,7 +81,12 @@ class ImportSbomClient:
         except HttpUnauthorizedError:
             raise
         except RequestHttpError as e:
-            raise RequestHttpError(e.status_code, self._get_error_message(e.response), e.response) from e
+            raise RequestHttpError(
+                e.status_code,
+                self._get_error_message(e.response),
+                e.response,
+                api_error_code=self._parse_json_object(e.response).get('code'),
+            ) from e
 
     @staticmethod
     def _parse_json_object(response: Response) -> dict:

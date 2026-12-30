@@ -92,25 +92,35 @@ def test_import_succeeds_when_server_returns_no_id(import_url: str, sbom_file: P
 
 
 @pytest.mark.parametrize(
-    ('body', 'expected'),
+    ('body', 'expected', 'api_error_code'),
     [
         (
             {'title': 'The SBOM could not be imported', 'detail': 'No components', 'code': 'empty_sbom'},
             'No components (code: empty_sbom)',
+            'empty_sbom',
         ),
-        ({'title': 'Validation failed', 'errors': {'Name': ['The Name field is required.']}}, 'Name: The Name field'),
-        ('plain text error', 'plain text error'),
+        (
+            {'title': 'Validation failed', 'errors': {'Name': ['The Name field is required.']}},
+            'Name: The Name field',
+            None,
+        ),
+        ('plain text error', 'plain text error', None),
     ],
 )
 def test_import_shows_why_the_sbom_was_rejected(
-    import_url: str, sbom_file: Path, body: dict | str, expected: str
+    import_url: str, sbom_file: Path, body: dict | str, expected: str, api_error_code: str | None
 ) -> None:
     responses.add(responses.POST, import_url, body=body if isinstance(body, str) else json.dumps(body), status=400)
 
     result = _run_import(sbom_file, output='json')
-    message = json.loads(result.output)['message']
+    error = json.loads(result.output)
+    message = error['message']
 
     assert result.exit_code == 1
+    assert error['error'] == 'cycode_error'
+    # Without a code from the API the field is left out
+    assert error.get('api_error_code') == api_error_code
+    assert ('api_error_code' in error) is (api_error_code is not None)
     assert expected in message
     assert '{' not in message
     assert 'cycode scan' not in message
