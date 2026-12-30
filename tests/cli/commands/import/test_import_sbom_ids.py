@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
+import click
 import pytest
 import requests
 import responses
@@ -241,7 +242,8 @@ def test_import_without_id_requires_name_and_vendor(sbom_file: Path, options: li
     result = CliRunner().invoke(app, ['import', 'sbom', *options, str(sbom_file)], env=CLI_ENV_VARS)
 
     assert result.exit_code == 2
-    assert f"Missing option '{missing}'" in result.output
+    # GitHub Actions forces colors, which split the option name
+    assert f"Missing option '{missing}'" in click.unstyle(result.output)
 
 
 @responses.activate
