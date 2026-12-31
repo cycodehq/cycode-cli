@@ -15,6 +15,7 @@ _IOREG_OUTPUT = """
 @pytest.fixture(autouse=True)
 def _home_in_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(Path, 'home', classmethod(lambda _cls: tmp_path))
+    monkeypatch.setattr(host_info, '_LINUX_SAVED_SERIAL_PATH', str(tmp_path / 'saved-serial'))
     return tmp_path
 
 
@@ -78,6 +79,7 @@ def test_cached_value_short_circuits_resolution(monkeypatch: pytest.MonkeyPatch,
     def _fail() -> str:
         raise AssertionError('must not resolve when the cache is warm')
 
+    monkeypatch.setattr(host_info.platform, 'system', lambda: 'Darwin')
     monkeypatch.setattr(host_info, '_resolve_serial_number', _fail)
 
     assert host_info.get_serial_number() == 'CACHED-ID'
@@ -124,7 +126,84 @@ def test_macos_serial_number_is_parsed_from_ioreg(monkeypatch: pytest.MonkeyPatc
     assert host_info.get_serial_number() == _SERIAL
 
 
-def test_linux_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(host_info.platform, 'system', lambda: 'Linux')
+@pytest.mark.parametrize(
+    ('system', 'names', 'expected'),
+    [
+        pytest.param('Darwin', {'ComputerName': 'Dana Mac', 'LocalHostName': 'Danas-Mac'}, 'Dana Mac', id='both'),
+        pytest.param('Darwin', {'LocalHostName': 'Danas-Mac'}, 'Danas-Mac', id='no computer name'),
+        pytest.param('Darwin', {}, 'mac.lan', id='neither'),
+        pytest.param('Linux', {'ComputerName': 'Dana Mac'}, 'mac.lan', id='read on macOS alone'),
+    ],
+)
+def test_hostname_prefers_the_name_a_mac_keeps(
+    monkeypatch: pytest.MonkeyPatch, system: str, names: dict[str, str], expected: str
+) -> None:
+    def run(command: list, **_: object) -> SimpleNamespace:
+        assert command[:2] == ['/usr/sbin/scutil', '--get']
+        return SimpleNamespace(stdout=f'{names[command[2]]}\n' if command[2] in names else '')
 
-    assert host_info.get_serial_number() is None
+    monkeypatch.setattr(host_info.platform, 'system', lambda: system)
+    monkeypatch.setattr(host_info.subprocess, 'run', run)
+    monkeypatch.setattr(host_info.socket, 'gethostname', lambda: 'mac.lan')
+
+    assert host_info.get_hostname() == expected
+
+
+_MACHINE_ID = '0123456789abcdef0123456789abcdef'
+_HASHED_MACHINE_ID = '97e3190fee36f68a3d6315585f9b0e92'
+
+
+@pytest.mark.parametrize(
+    ('etc', 'dbus', 'expected'),
+    [
+        pytest.param(_MACHINE_ID, None, _HASHED_MACHINE_ID, id='hashed'),
+        pytest.param(f' {_MACHINE_ID.upper()}\n', None, _HASHED_MACHINE_ID, id='trimmed and lower-cased'),
+        pytest.param(None, f'{_MACHINE_ID}\n', _HASHED_MACHINE_ID, id='second file when no first'),
+        pytest.param('\n', _MACHINE_ID, _HASHED_MACHINE_ID, id='second file when first empty'),
+        pytest.param(_MACHINE_ID, 'f' * 32, _HASHED_MACHINE_ID, id='first file wins'),
+        pytest.param('uninitialized\n', _MACHINE_ID, None, id='unset image'),
+        pytest.param('0' * 32, None, None, id='all zeros'),
+        pytest.param(_MACHINE_ID[:31], None, None, id='too short'),
+        pytest.param(f'{_MACHINE_ID}0', None, None, id='too long'),
+        pytest.param(f'{_MACHINE_ID}\n{_MACHINE_ID}', None, None, id='two lines'),
+        pytest.param(f'{_MACHINE_ID[:31]}g', None, None, id='not hex'),
+        pytest.param(None, None, None, id='neither file'),
+    ],
+)
+def test_linux_hashes_the_machine_id(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, etc: str | None, dbus: str | None, expected: str | None
+) -> None:
+    paths = (tmp_path / 'etc-machine-id', tmp_path / 'dbus-machine-id')
+    for path, content in zip(paths, (etc, dbus), strict=True):
+        if content is not None:
+            path.write_text(content, encoding='utf-8')
+    monkeypatch.setattr(host_info.platform, 'system', lambda: 'Linux')
+    monkeypatch.setattr(host_info, '_LINUX_MACHINE_ID_PATHS', tuple(map(str, paths)))
+
+    assert host_info.get_serial_number() == expected
+    assert not _cache_path(tmp_path).exists()
+
+
+@pytest.mark.parametrize(
+    ('system', 'saved', 'expected'),
+    [
+        pytest.param('Linux', f'{_SERIAL}\n', _SERIAL, id='saved serial'),
+        pytest.param('Linux', 'Default string\n', _HASHED_MACHINE_ID, id='placeholder'),
+        pytest.param('Linux', ' \n', _HASHED_MACHINE_ID, id='empty'),
+        pytest.param('Linux', None, _HASHED_MACHINE_ID, id='no saved serial'),
+        pytest.param('Darwin', f'{_SERIAL}\n', 'ANOTHER-MACHINE', id='only Linux skips the cache'),
+    ],
+)
+def test_linux_ignores_a_serial_number_cached_by_another_machine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str, saved: str | None, expected: str
+) -> None:
+    machine_id_path = tmp_path / 'machine-id'
+    for path, content in ((machine_id_path, _MACHINE_ID), (tmp_path / 'saved-serial', saved)):
+        if content is not None:
+            path.write_text(content, encoding='utf-8')
+    host_info._write_serial_number_cache('ANOTHER-MACHINE')
+    monkeypatch.setattr(host_info.platform, 'system', lambda: system)
+    monkeypatch.setattr(host_info, '_LINUX_MACHINE_ID_PATHS', (str(machine_id_path),))
+
+    assert host_info.get_serial_number() == expected
+    assert _cache_path(tmp_path).read_text(encoding='utf-8') == 'ANOTHER-MACHINE'

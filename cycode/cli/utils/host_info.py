@@ -1,4 +1,6 @@
 import getpass
+import hashlib
+import hmac
 import os
 import platform
 import re
@@ -24,8 +26,42 @@ if sys.platform == 'win32':
         logger.debug('pywin32 is unavailable', exc_info=e)
 
 _SUBPROCESS_TIMEOUT_SEC = 5
+_SCUTIL_TIMEOUT_SEC = 2
 
 _DEVICE_ID_CACHE_FILE_NAME = 'device-id'
+
+# Other Cycode tools on the same machine use the same saved serial, placeholders, key and hash:
+# all of them must give one machine the same ID.
+_LINUX_SAVED_SERIAL_PATH = '/etc/cycode/device-id'
+_PLACEHOLDER_SERIALS = frozenset(
+    {
+        'to be filled by o.e.m.',
+        'to be filled by oem',
+        'default string',
+        'system serial number',
+        'chassis serial number',
+        'serial number',
+        '0',
+        '00000000',
+        '0000000000',
+        '123456789',
+        '0123456789',
+        'none',
+        'null',
+        'not specified',
+        'not applicable',
+        'not available',
+        'n/a',
+        'na',
+        'oem',
+        'o.e.m.',
+        'unknown',
+        'invalid',
+    }
+)
+_LINUX_DEVICE_ID_KEY = b'cycode-device-id'
+_LINUX_MACHINE_ID_PATHS = ('/etc/machine-id', '/var/lib/dbus/machine-id')
+_LINUX_MACHINE_ID_PATTERN = re.compile(r'[0-9a-f]{32}')
 
 _PLATFORM_NAMES = {'Darwin': 'macOS', 'Windows': 'Windows', 'Linux': 'Linux'}
 
@@ -33,7 +69,10 @@ _PLATFORM_NAMES = {'Darwin': 'macOS', 'Windows': 'Windows', 'Linux': 'Linux'}
 def _run(command: list, timeout: int = _SUBPROCESS_TIMEOUT_SEC) -> str | None:
     """Run a command and return its stripped stdout. Never raises; returns None on any error."""
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+        # Not the locale's encoding: a hook started by a desktop app may have none set.
+        result = subprocess.run(  # noqa: S603
+            command, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, check=False
+        )
         return result.stdout.strip() or None
     except Exception as e:
         logger.debug('Failed to run command %s', command, exc_info=e)
@@ -47,10 +86,24 @@ def is_64bit() -> bool:
 
 def get_hostname() -> str | None:
     try:
-        return socket.gethostname() or None
+        return _get_macos_computer_name() or socket.gethostname() or None
     except Exception as e:
         logger.debug('Failed to resolve hostname', exc_info=e)
         return None
+
+
+def _get_macos_computer_name() -> str | None:
+    """Read the name a Mac keeps on every network, unlike its hostname, which a network can change.
+
+    Other Cycode tools on the same machine use the same order: all of them must report one name.
+    """
+    if platform.system() != 'Darwin':
+        return None
+    for name in ('ComputerName', 'LocalHostName'):
+        value = _run(['/usr/sbin/scutil', '--get', name], timeout=_SCUTIL_TIMEOUT_SEC)
+        if value:
+            return value
+    return None
 
 
 def get_platform_name() -> str | None:
@@ -97,6 +150,11 @@ def get_last_login_user() -> str | None:
 
 
 def get_serial_number() -> str | None:
+    # Linux reads small local files, and a cache in the home directory could come from another machine
+    # (a shared or cloned home, or one mounted into a container).
+    if platform.system() == 'Linux':
+        return _read_saved_serial_number() or _resolve_serial_number()
+
     # The serial is immutable hardware info, but resolving it shells out (ioreg/WMI)
     # and this runs in a fresh process per AI hook event - cache it on disk.
     cached = _read_serial_number_cache()
@@ -109,6 +167,16 @@ def get_serial_number() -> str | None:
     return serial
 
 
+def _read_saved_serial_number() -> str | None:
+    """Read the hardware serial number that root saved on Linux, where other users can't read the original."""
+    try:
+        serial = Path(_LINUX_SAVED_SERIAL_PATH).read_text(encoding='utf-8', errors='replace').strip()
+    except Exception:
+        return None
+    # An admin may have saved what the firmware reports as is.
+    return None if serial.lower() in _PLACEHOLDER_SERIALS else serial or None
+
+
 def _resolve_serial_number() -> str | None:
     try:
         system = platform.system()
@@ -116,6 +184,8 @@ def _resolve_serial_number() -> str | None:
             return _get_macos_serial_number()
         if system == 'Windows':
             return _get_windows_serial_number()
+        if system == 'Linux':
+            return _get_linux_serial_number()
     except Exception as e:
         logger.debug('Failed to resolve serial number', exc_info=e)
     return None
@@ -176,3 +246,26 @@ def _get_windows_serial_number() -> str | None:
     finally:
         pythoncom.CoUninitialize()
     return None
+
+
+def _get_linux_serial_number() -> str | None:
+    """Identify the machine by a keyed hash of its machine ID.
+
+    The fallback for a machine where root saved no hardware serial. The raw machine ID is confidential
+    (machine-id(5)), so it is never sent.
+    """
+    for path in _LINUX_MACHINE_ID_PATHS:
+        machine_id = _read_machine_id(path)
+        if not machine_id:
+            continue
+        if not _LINUX_MACHINE_ID_PATTERN.fullmatch(machine_id) or not machine_id.strip('0'):
+            return None
+        return hmac.new(_LINUX_DEVICE_ID_KEY, machine_id.encode(), hashlib.sha256).hexdigest()[:32]
+    return None
+
+
+def _read_machine_id(path: str) -> str | None:
+    try:
+        return Path(path).read_text(encoding='utf-8', errors='replace').strip().lower()
+    except OSError:
+        return None
