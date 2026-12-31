@@ -1,5 +1,7 @@
 from typing import TYPE_CHECKING
 
+from rich.text import Text
+
 from cycode.cli import consts
 from cycode.cli.cli_types import SeverityOption
 from cycode.cli.models import CliError, CliResult, Document
@@ -26,7 +28,8 @@ class TextPrinter(PrinterBase):
 
         self.console.print('\nAdditional data:', style=color)
         for name, value in result.data.items():
-            self.console.print(f'- {name}: {value}', style=color)
+            # Printed as is, so that values such as IDs can be copied: no markup, no line breaks.
+            self.console.print(Text(f'- {name}: {value}'), style=color, soft_wrap=True)
 
     def print_error(self, error: CliError) -> None:
         self.console.print(f'[red]Error: {error.message}[/]', highlight=False)

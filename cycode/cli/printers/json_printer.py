@@ -17,6 +17,8 @@ class JsonPrinter(PrinterBase):
 
     def print_error(self, error: CliError) -> None:
         result = {'error': error.code, 'message': error.message}
+        if error.api_error_code:
+            result['api_error_code'] = error.api_error_code
 
         self.console.print_json(self.get_data_json(result))
 
@@ -43,7 +45,9 @@ class JsonPrinter(PrinterBase):
         inlined_errors = []
         if errors:
             # FIXME(MarshalX): we don't care about scan IDs in JSON output due to clumsy JSON root structure
-            inlined_errors = [err._asdict() for err in errors.values()]
+            inlined_errors = [
+                {'code': err.code, 'message': err.message, 'soft_fail': err.soft_fail} for err in errors.values()
+            ]
 
         self.console.print_json(self._get_json_scan_result(scan_ids, detections_dict, report_urls, inlined_errors))
 

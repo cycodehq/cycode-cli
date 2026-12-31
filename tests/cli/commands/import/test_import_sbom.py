@@ -245,8 +245,7 @@ class TestSbomCommand:
             ]
             result = CliRunner().invoke(app, args, env=CLI_ENV_VARS)
 
-            # HTTP 400 errors are also soft failures - exit with code 0
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             _validate_called_endpoint(responses.calls, ImportSbomClient.IMPORT_SBOM_REQUEST_PATH)
         finally:
             Path(temp_file_path).unlink(missing_ok=True)
@@ -259,7 +258,7 @@ class TestSbomCommand:
         import_sbom_client: ImportSbomClient,
     ) -> None:
         responses.add(api_token_response)
-        # Mock the SBOM import API endpoint to return 500 (soft failure)
+        # Mock the SBOM import API endpoint to return 500
         mocked_import_sbom.mock_import_sbom_responses(responses, import_sbom_client, status=500)
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as temp_file:
@@ -278,7 +277,7 @@ class TestSbomCommand:
             ]
             result = CliRunner().invoke(app, args, env=CLI_ENV_VARS)
 
-            assert result.exit_code == 0
+            assert result.exit_code == 1
             _validate_called_endpoint(responses.calls, ImportSbomClient.IMPORT_SBOM_REQUEST_PATH)
         finally:
             Path(temp_file_path).unlink(missing_ok=True)
