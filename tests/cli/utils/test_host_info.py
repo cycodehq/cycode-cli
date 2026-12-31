@@ -125,6 +125,29 @@ def test_macos_serial_number_is_parsed_from_ioreg(monkeypatch: pytest.MonkeyPatc
     assert host_info.get_serial_number() == _SERIAL
 
 
+@pytest.mark.parametrize(
+    ('system', 'names', 'expected'),
+    [
+        pytest.param('Darwin', {'ComputerName': 'Dana Mac', 'LocalHostName': 'Danas-Mac'}, 'Dana Mac', id='both'),
+        pytest.param('Darwin', {'LocalHostName': 'Danas-Mac'}, 'Danas-Mac', id='no computer name'),
+        pytest.param('Darwin', {}, 'mac.lan', id='neither'),
+        pytest.param('Linux', {'ComputerName': 'Dana Mac'}, 'mac.lan', id='read on macOS alone'),
+    ],
+)
+def test_hostname_prefers_the_name_a_mac_keeps(
+    monkeypatch: pytest.MonkeyPatch, system: str, names: dict[str, str], expected: str
+) -> None:
+    def run(command: list, **_: object) -> SimpleNamespace:
+        assert command[:2] == ['/usr/sbin/scutil', '--get']
+        return SimpleNamespace(stdout=f'{names[command[2]]}\n' if command[2] in names else '')
+
+    monkeypatch.setattr(host_info.platform, 'system', lambda: system)
+    monkeypatch.setattr(host_info.subprocess, 'run', run)
+    monkeypatch.setattr(host_info.socket, 'gethostname', lambda: 'mac.lan')
+
+    assert host_info.get_hostname() == expected
+
+
 _MACHINE_ID = '0123456789abcdef0123456789abcdef'
 _HASHED_MACHINE_ID = '97e3190fee36f68a3d6315585f9b0e92'
 

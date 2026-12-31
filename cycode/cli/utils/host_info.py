@@ -26,6 +26,7 @@ if sys.platform == 'win32':
         logger.debug('pywin32 is unavailable', exc_info=e)
 
 _SUBPROCESS_TIMEOUT_SEC = 5
+_SCUTIL_TIMEOUT_SEC = 2
 
 _DEVICE_ID_CACHE_FILE_NAME = 'device-id'
 
@@ -68,7 +69,10 @@ _PLATFORM_NAMES = {'Darwin': 'macOS', 'Windows': 'Windows', 'Linux': 'Linux'}
 def _run(command: list, timeout: int = _SUBPROCESS_TIMEOUT_SEC) -> str | None:
     """Run a command and return its stripped stdout. Never raises; returns None on any error."""
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+        # Not the locale's encoding: a hook started by a desktop app may have none set.
+        result = subprocess.run(  # noqa: S603
+            command, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout, check=False
+        )
         return result.stdout.strip() or None
     except Exception as e:
         logger.debug('Failed to run command %s', command, exc_info=e)
@@ -82,10 +86,24 @@ def is_64bit() -> bool:
 
 def get_hostname() -> str | None:
     try:
-        return socket.gethostname() or None
+        return _get_macos_computer_name() or socket.gethostname() or None
     except Exception as e:
         logger.debug('Failed to resolve hostname', exc_info=e)
         return None
+
+
+def _get_macos_computer_name() -> str | None:
+    """Read the name a Mac keeps on every network, unlike its hostname, which a network can change.
+
+    Other Cycode tools on the same machine use the same order: all of them must report one name.
+    """
+    if platform.system() != 'Darwin':
+        return None
+    for name in ('ComputerName', 'LocalHostName'):
+        value = _run(['/usr/sbin/scutil', '--get', name], timeout=_SCUTIL_TIMEOUT_SEC)
+        if value:
+            return value
+    return None
 
 
 def get_platform_name() -> str | None:
