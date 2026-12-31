@@ -769,8 +769,8 @@ to the device and user it came from. Some of this is personal data:
 - **Environment details** — operating system and version, the AI agent, its version and the model in use,
   the contents of the agent's MCP configuration files, and its enabled plugins.
 
-This device identifier is cached in a local temporary file, readable only by the user who ran the
-command, so repeated hook invocations don't re-query the hardware.
+On macOS and Windows, this device identifier is cached in a local temporary file, readable only by the user
+who ran the command, so repeated hook invocations don't re-query the hardware.
 
 To identify Linux machines by their hardware serial number, as other device management and security tools do,
 run this as root on each machine:

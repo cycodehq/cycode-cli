@@ -79,6 +79,7 @@ def test_cached_value_short_circuits_resolution(monkeypatch: pytest.MonkeyPatch,
     def _fail() -> str:
         raise AssertionError('must not resolve when the cache is warm')
 
+    monkeypatch.setattr(host_info.platform, 'system', lambda: 'Darwin')
     monkeypatch.setattr(host_info, '_resolve_serial_number', _fail)
 
     assert host_info.get_serial_number() == 'CACHED-ID'
@@ -169,7 +170,7 @@ _HASHED_MACHINE_ID = '97e3190fee36f68a3d6315585f9b0e92'
         pytest.param(None, None, None, id='neither file'),
     ],
 )
-def test_linux_hashes_the_machine_id_and_caches_it(
+def test_linux_hashes_the_machine_id(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, etc: str | None, dbus: str | None, expected: str | None
 ) -> None:
     paths = (tmp_path / 'etc-machine-id', tmp_path / 'dbus-machine-id')
@@ -180,32 +181,29 @@ def test_linux_hashes_the_machine_id_and_caches_it(
     monkeypatch.setattr(host_info, '_LINUX_MACHINE_ID_PATHS', tuple(map(str, paths)))
 
     assert host_info.get_serial_number() == expected
-    assert _cache_path(tmp_path).exists() == (expected is not None)
+    assert not _cache_path(tmp_path).exists()
 
 
 @pytest.mark.parametrize(
-    ('system', 'saved', 'cached', 'expected'),
+    ('system', 'saved', 'expected'),
     [
-        pytest.param('Linux', f'{_SERIAL}\n', _HASHED_MACHINE_ID, _SERIAL, id='saved serial replaces the cache'),
-        pytest.param('Linux', f'{_SERIAL}\n', None, _SERIAL, id='saved serial and no cache'),
-        pytest.param('Linux', 'Default string\n', None, _HASHED_MACHINE_ID, id='placeholder'),
-        pytest.param('Linux', ' \n', None, _HASHED_MACHINE_ID, id='empty'),
-        pytest.param('Linux', '0\n', 'CACHED-ID', 'CACHED-ID', id='placeholder keeps the cache'),
-        pytest.param('Linux', None, 'CACHED-ID', 'CACHED-ID', id='no saved serial'),
-        pytest.param('Darwin', f'{_SERIAL}\n', 'CACHED-ID', 'CACHED-ID', id='read on Linux alone'),
+        pytest.param('Linux', f'{_SERIAL}\n', _SERIAL, id='saved serial'),
+        pytest.param('Linux', 'Default string\n', _HASHED_MACHINE_ID, id='placeholder'),
+        pytest.param('Linux', ' \n', _HASHED_MACHINE_ID, id='empty'),
+        pytest.param('Linux', None, _HASHED_MACHINE_ID, id='no saved serial'),
+        pytest.param('Darwin', f'{_SERIAL}\n', 'ANOTHER-MACHINE', id='only Linux skips the cache'),
     ],
 )
-def test_serial_number_saved_by_root_comes_first(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str, saved: str | None, cached: str | None, expected: str
+def test_linux_ignores_a_serial_number_cached_by_another_machine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, system: str, saved: str | None, expected: str
 ) -> None:
     machine_id_path = tmp_path / 'machine-id'
     for path, content in ((machine_id_path, _MACHINE_ID), (tmp_path / 'saved-serial', saved)):
         if content is not None:
             path.write_text(content, encoding='utf-8')
-    if cached is not None:
-        host_info._write_serial_number_cache(cached)
+    host_info._write_serial_number_cache('ANOTHER-MACHINE')
     monkeypatch.setattr(host_info.platform, 'system', lambda: system)
     monkeypatch.setattr(host_info, '_LINUX_MACHINE_ID_PATHS', (str(machine_id_path),))
 
     assert host_info.get_serial_number() == expected
-    assert _cache_path(tmp_path).read_text(encoding='utf-8') == expected
+    assert _cache_path(tmp_path).read_text(encoding='utf-8') == 'ANOTHER-MACHINE'

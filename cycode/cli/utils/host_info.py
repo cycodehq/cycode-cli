@@ -150,12 +150,19 @@ def get_last_login_user() -> str | None:
 
 
 def get_serial_number() -> str | None:
-    # The serial is immutable machine info, but resolving it can shell out (ioreg/WMI)
+    # Linux reads small local files, and a cache in the home directory could come from another machine
+    # (a shared or cloned home, or one mounted into a container).
+    if platform.system() == 'Linux':
+        return _read_saved_serial_number() or _resolve_serial_number()
+
+    # The serial is immutable hardware info, but resolving it shells out (ioreg/WMI)
     # and this runs in a fresh process per AI hook event - cache it on disk.
     cached = _read_serial_number_cache()
-    serial = _read_saved_serial_number() or cached or _resolve_serial_number()
-    if serial and serial != cached:
-        # A saved serial replaces a cached one: older versions read the cache alone.
+    if cached:
+        return cached
+
+    serial = _resolve_serial_number()
+    if serial:
         _write_serial_number_cache(serial)
     return serial
 
@@ -163,8 +170,6 @@ def get_serial_number() -> str | None:
 def _read_saved_serial_number() -> str | None:
     """Read the hardware serial number that root saved on Linux, where other users can't read the original."""
     try:
-        if platform.system() != 'Linux':
-            return None
         serial = Path(_LINUX_SAVED_SERIAL_PATH).read_text(encoding='utf-8', errors='replace').strip()
     except Exception:
         return None
