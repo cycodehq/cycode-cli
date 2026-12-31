@@ -921,6 +921,8 @@ The following ecosystems support automatic lockfile restoration:
 
 If a lockfile already exists alongside the manifest, Cycode reads it directly without running any install command.
 
+**Gradle multi-project builds:** Use `--gradle-all-sub-projects` from the root of the build to cover every sub-project, including nested ones and those configured from the root `build.gradle` or another shared file. Cycode reports the dependencies of a sub-project that has no `build.gradle` or `build.gradle.kts` of its own under the root build file, as indirect dependencies and without the sub-project's name. This requires a build file at the root of the build; without one, these sub-projects are skipped with a warning. If the root also has a `gradle.lockfile`, Cycode reads it instead, so these sub-projects can be missing from the results. Other Gradle builds in the scanned directory, such as `buildSrc`, included builds, and separate builds, are restored too. Each build is restored in one Gradle run, whose time limit is `CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS` (default: 180) multiplied by the number of sub-projects.
+
 **SBT prerequisite:** The `sbt-dependency-lock` plugin must be installed. Add the following line to `project/plugins.sbt`:
 
 ```text

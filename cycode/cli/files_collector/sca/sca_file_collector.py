@@ -1,10 +1,13 @@
 import os
+from collections.abc import Callable
+from functools import cache
 from typing import TYPE_CHECKING
 
 import typer
 
 from cycode.cli import consts
 from cycode.cli.exceptions.custom_exceptions import FileCollectionError
+from cycode.cli.files_collector.file_excluder import is_path_configured_in_exclusions
 from cycode.cli.files_collector.repository_documents import get_file_content_from_commit_path
 from cycode.cli.files_collector.sca.base_restore_dependencies import BaseRestoreDependencies
 from cycode.cli.files_collector.sca.go.restore_go_dependencies import RestoreGoDependencies
@@ -26,7 +29,9 @@ from cycode.cli.files_collector.sca.ruby.restore_ruby_dependencies import Restor
 from cycode.cli.files_collector.sca.sbt.restore_sbt_dependencies import RestoreSbtDependencies
 from cycode.cli.models import Document
 from cycode.cli.utils.git_proxy import git_proxy
+from cycode.cli.utils.ignore_utils import IgnoreFilterManager
 from cycode.cli.utils.path_utils import get_file_content, get_file_dir, get_path_from_context, join_paths
+from cycode.cli.utils.scan_utils import is_cycodeignore_allowed_by_scan_config
 from cycode.logger import get_logger
 
 if TYPE_CHECKING:
@@ -150,6 +155,29 @@ def _try_restore_dependencies(
     return restore_dependencies_document
 
 
+def _get_ignore_check(ctx: typer.Context) -> Callable[[str], bool]:
+    """Return a check of the user's exclusions for absolute paths that file discovery never saw."""
+    scan_root = get_path_from_context(ctx)
+
+    @cache
+    def get_ignore_filter() -> IgnoreFilterManager | None:
+        if not scan_root or not is_cycodeignore_allowed_by_scan_config(ctx):
+            return None
+
+        return IgnoreFilterManager.build(
+            path=scan_root, global_ignore_file_paths=[join_paths(scan_root, consts.CYCODEIGNORE_FILENAME)]
+        )
+
+    def is_ignored(path: str) -> bool:
+        if is_path_configured_in_exclusions(consts.SCA_SCAN_TYPE, path):
+            return True
+
+        ignore_filter = get_ignore_filter()
+        return ignore_filter is not None and bool(ignore_filter.is_ignored(os.path.relpath(path, scan_root)))
+
+    return is_ignored
+
+
 def _get_restore_handlers(ctx: typer.Context, is_git_diff: bool) -> list[BaseRestoreDependencies]:
     build_dep_tree_timeout = int(os.getenv('CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS', BUILD_DEP_TREE_TIMEOUT))
     logger.debug(
@@ -160,7 +188,7 @@ def _get_restore_handlers(ctx: typer.Context, is_git_diff: bool) -> list[BaseRes
         },
     )
     return [
-        RestoreGradleDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreGradleDependencies(ctx, is_git_diff, build_dep_tree_timeout, is_ignored=_get_ignore_check(ctx)),
         RestoreMavenDependencies(ctx, is_git_diff, build_dep_tree_timeout),
         RestoreSbtDependencies(ctx, is_git_diff, build_dep_tree_timeout),
         RestoreGoDependencies(ctx, is_git_diff, build_dep_tree_timeout),
