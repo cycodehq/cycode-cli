@@ -21,6 +21,7 @@ from cycode.cli.models import Document
 
 _BASE_MODULE = 'cycode.cli.files_collector.sca.base_restore_dependencies'
 _REPORT_MODULE = 'cycode.cli.files_collector.sca.maven.gradle_sub_projects_report'
+_COLLECTOR_MODULE = 'cycode.cli.files_collector.sca.sca_file_collector'
 _GRADLE_MODULE = 'cycode.cli.files_collector.sca.maven.restore_gradle_dependencies'
 
 
@@ -336,9 +337,13 @@ class TestSubProjectsReport:
         projects: list[tuple[str, str, str | None]],
         *,
         exit_ok: bool = True,
+        relative_paths: bool = False,
         **ctx_obj: bool,
     ) -> dict[str, str]:
-        """Scan the root build.gradle, with Gradle reporting `projects`: (project path, directory, report)."""
+        """Scan the root build.gradle, with Gradle reporting `projects`: (project path, directory, report).
+
+        `relative_paths` scans documents the way a repository scan in monitor mode does.
+        """
         (tmp_path / BUILD_GRADLE_FILE_NAME).touch()
         for _, directory, _ in projects:
             (tmp_path / directory).mkdir(parents=True, exist_ok=True)
@@ -357,9 +362,7 @@ class TestSubProjectsReport:
         ctx.obj = {'monitor': False, 'gradle_all_sub_projects': True, **ctx_obj}
         ctx.params = {'path': str(tmp_path)}
         documents = [
-            Document(
-                str(file.relative_to(tmp_path)) if ctx_obj.get('monitor') else str(file), '', absolute_path=str(file)
-            )
+            Document(str(file.relative_to(tmp_path)) if relative_paths else str(file), '', absolute_path=str(file))
             for file in sorted(tmp_path.rglob(BUILD_GRADLE_FILE_NAME))
         ]
         with (
@@ -372,15 +375,27 @@ class TestSubProjectsReport:
         report_shell.assert_called_once()
         assert report_shell.call_args.kwargs['timeout'] == 180 * 3
         return {
-            Path(document.path).relative_to('' if ctx_obj.get('monitor') else tmp_path).as_posix(): document.content
+            Path(document.path).relative_to('' if relative_paths else tmp_path).as_posix(): document.content
             for document in documents
         }
 
-    @pytest.mark.parametrize('monitor', [False, True])
-    def test_sub_project_without_build_file_is_reported(self, tmp_path: Path, monitor: bool) -> None:
+    @pytest.mark.parametrize(
+        ('monitor', 'relative_paths'),
+        [
+            pytest.param(False, False, id='default'),
+            pytest.param(True, False, id='monitor path scan'),
+            pytest.param(True, True, id='monitor repository scan'),
+        ],
+    )
+    def test_sub_project_without_build_file_is_reported(
+        self, tmp_path: Path, monitor: bool, relative_paths: bool
+    ) -> None:
         tree = _TREE.format('org.example:lib:1.0')
         documents = self._collect(
-            tmp_path, [(':', '', _NO_DEPENDENCIES), (':server:proxy', 'server/proxy', tree)], monitor=monitor
+            tmp_path,
+            [(':', '', _NO_DEPENDENCIES), (':server:proxy', 'server/proxy', tree)],
+            monitor=monitor,
+            relative_paths=relative_paths,
         )
 
         assert documents[f'server/proxy/{BUILD_GRADLE_DEP_TREE_FILE_NAME}'] == tree
@@ -434,6 +449,25 @@ class TestSubProjectsReport:
         assert f'kept/{BUILD_GRADLE_FILE_NAME}' in documents
         assert not any(path.startswith('ignored/') for path in documents)
 
+    def test_failed_project_in_cycodeignore_does_not_stop_the_scan(self, tmp_path: Path) -> None:
+        (tmp_path / '.cycodeignore').write_text('legacy/\n')
+        documents = self._collect(
+            tmp_path, [(':', '', _NO_DEPENDENCIES), (':legacy', 'legacy', None)], stop_on_error=True
+        )
+
+        assert set(documents) == {BUILD_GRADLE_FILE_NAME, BUILD_GRADLE_DEP_TREE_FILE_NAME}
+
+    def test_failed_project_in_excluded_path_does_not_stop_the_scan(self, tmp_path: Path) -> None:
+        legacy = str(tmp_path / 'legacy')
+        with patch(
+            f'{_COLLECTOR_MODULE}.is_path_configured_in_exclusions', side_effect=lambda _, path: path.startswith(legacy)
+        ):
+            documents = self._collect(
+                tmp_path, [(':', '', _NO_DEPENDENCIES), (':legacy', 'legacy', None)], stop_on_error=True
+            )
+
+        assert set(documents) == {BUILD_GRADLE_FILE_NAME, BUILD_GRADLE_DEP_TREE_FILE_NAME}
+
     def test_user_provided_tree_wins(self, tmp_path: Path) -> None:
         (tmp_path / 'a').mkdir()
         (tmp_path / 'a' / BUILD_GRADLE_DEP_TREE_FILE_NAME).write_text(_TREE.format('org.example:provided:1.0'))
@@ -454,7 +488,7 @@ class TestSubProjectsReport:
             patch(f'{_BASE_MODULE}.shell', return_value='tree') as shell,
         ):
             document = restore.restore(Document(str(manifest), '', absolute_path=str(manifest)))
-            assert restore.get_additional_documents() == []
+            assert restore.get_additional_documents([], lambda _: False) == []
 
         assert document.content == 'tree'
         assert shell.call_args.kwargs['command'][1] == ':a:dependencies'

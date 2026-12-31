@@ -1,4 +1,6 @@
 import os
+from collections.abc import Callable
+from functools import cache
 from typing import TYPE_CHECKING
 
 import typer
@@ -182,25 +184,27 @@ def _get_restore_handlers(ctx: typer.Context, is_git_diff: bool) -> list[BaseRes
     ]
 
 
-def _exclude_ignored_documents(ctx: typer.Context, documents: list[Document]) -> list[Document]:
-    """Apply the user's exclusions to documents that don't exist on disk, so file discovery never saw them."""
-    documents = [
-        document
-        for document in documents
-        if not is_path_configured_in_exclusions(consts.SCA_SCAN_TYPE, document.absolute_path)
-    ]
+def _get_ignore_check(ctx: typer.Context) -> Callable[[str], bool]:
+    """Return a check of the user's exclusions for absolute paths that file discovery never saw."""
     scan_root = get_path_from_context(ctx)
-    if not documents or not scan_root or not is_cycodeignore_allowed_by_scan_config(ctx):
-        return documents
 
-    ignore_filter = IgnoreFilterManager.build(
-        path=scan_root, global_ignore_file_paths=[join_paths(scan_root, consts.CYCODEIGNORE_FILENAME)]
-    )
-    return [
-        document
-        for document in documents
-        if not ignore_filter.is_ignored(os.path.relpath(document.absolute_path, scan_root))
-    ]
+    @cache
+    def get_ignore_filter() -> IgnoreFilterManager | None:
+        if not scan_root or not is_cycodeignore_allowed_by_scan_config(ctx):
+            return None
+
+        return IgnoreFilterManager.build(
+            path=scan_root, global_ignore_file_paths=[join_paths(scan_root, consts.CYCODEIGNORE_FILENAME)]
+        )
+
+    def is_ignored(path: str) -> bool:
+        if is_path_configured_in_exclusions(consts.SCA_SCAN_TYPE, path):
+            return True
+
+        ignore_filter = get_ignore_filter()
+        return ignore_filter is not None and bool(ignore_filter.is_ignored(os.path.relpath(path, scan_root)))
+
+    return is_ignored
 
 
 def _add_dependencies_tree_documents(
@@ -215,6 +219,7 @@ def _add_dependencies_tree_documents(
 
     documents_to_add: dict[str, Document] = {document.path: document for document in documents_to_scan}
     restore_dependencies_list = _get_restore_handlers(ctx, is_git_diff)
+    is_ignored = _get_ignore_check(ctx)
 
     for restore_dependencies in restore_dependencies_list:
         for document in documents_to_scan:
@@ -232,7 +237,7 @@ def _add_dependencies_tree_documents(
                 logger.debug('Adding dependencies tree document, %s', restore_dependencies_document.path)
                 documents_to_add[restore_dependencies_document.path] = restore_dependencies_document
 
-        for document in _exclude_ignored_documents(ctx, restore_dependencies.get_additional_documents()):
+        for document in restore_dependencies.get_additional_documents(documents_to_scan, is_ignored):
             documents_to_add.setdefault(document.path, document)
 
     logger.debug('Finished adding dependencies tree documents, %s', {'documents_count': len(documents_to_add)})

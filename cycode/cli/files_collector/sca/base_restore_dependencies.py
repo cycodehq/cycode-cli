@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 
 import typer
@@ -69,8 +70,14 @@ class BaseRestoreDependencies(ABC):
     def restore(self, document: Document) -> Document | None:
         return self.try_restore_dependencies(document)
 
-    def get_additional_documents(self) -> list[Document]:
-        """Return documents of projects that no scanned manifest represents."""
+    def get_additional_documents(
+        self, scanned_documents: list[Document], is_ignored: Callable[[str], bool]
+    ) -> list[Document]:
+        """Return documents of projects that no scanned manifest represents.
+
+        `is_ignored` tells whether the user excluded an absolute path. File discovery never saw these projects,
+        so the handler has to skip the ignored ones itself, before it can fail on them.
+        """
         return []
 
     def get_manifest_file_path(self, document: Document) -> str:

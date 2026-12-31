@@ -1,6 +1,7 @@
 import os
 import platform
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import typer
@@ -73,22 +74,36 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
         # Runs Gradle for this manifest alone
         return super().try_restore_dependencies(document)
 
-    def get_additional_documents(self) -> list[Document]:
+    def get_additional_documents(
+        self, scanned_documents: list[Document], is_ignored: Callable[[str], bool]
+    ) -> list[Document]:
         """Return a build file and a dependencies tree for each sub project that has no build file of its own."""
         scan_root = get_path_from_context(self.ctx)
         if not self.is_gradle_sub_projects() or not scan_root:
             return []
+
+        # Only a repository scan in monitor mode uses relative paths. Follow the rest of the scan.
+        uses_relative_paths = bool(scanned_documents) and not os.path.isabs(scanned_documents[0].path)
 
         documents = []
         for directory in dict.fromkeys(sub_project.directory for sub_project in self._get_sub_projects()):
             if self._has_build_file(directory) or not directory.is_relative_to(Path(scan_root).resolve()):
                 continue
 
-            documents.extend(self._get_generated_documents(directory, Path(scan_root)))
+            absolute_dir = Path(scan_root) / directory.relative_to(Path(scan_root).resolve())
+            if any(
+                is_ignored(str(absolute_dir / name))
+                for name in (BUILD_GRADLE_FILE_NAME, BUILD_GRADLE_DEP_TREE_FILE_NAME)
+            ):
+                logger.debug('Skipping an ignored Gradle project, %s', {'directory': str(absolute_dir)})
+                continue
+
+            document_dir = absolute_dir.relative_to(scan_root) if uses_relative_paths else absolute_dir
+            documents.extend(self._get_generated_documents(directory, document_dir, absolute_dir))
 
         return documents
 
-    def _get_generated_documents(self, directory: Path, scan_root: Path) -> list[Document]:
+    def _get_generated_documents(self, directory: Path, document_dir: Path, absolute_dir: Path) -> list[Document]:
         project_path = next(project.path for project in self._get_sub_projects() if project.directory == directory)
         # A tree provided by the user wins
         report = get_file_content(directory / BUILD_GRADLE_DEP_TREE_FILE_NAME) or self._get_report(directory)
@@ -101,14 +116,12 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
         if DEPENDENCY_LINE_MARKER not in report:  # for example, a project that only groups other projects
             return []
 
-        relative_dir = directory.relative_to(scan_root.resolve())
-        document_dir = relative_dir if self.ctx.obj.get('monitor') else scan_root / relative_dir
         return [
             Document(
                 str(document_dir / file_name),
                 content,
                 self.is_git_diff,
-                absolute_path=str(scan_root / relative_dir / file_name),
+                absolute_path=str(absolute_dir / file_name),
             )
             for file_name, content in (
                 (BUILD_GRADLE_FILE_NAME, GENERATED_BUILD_GRADLE_CONTENT.format(project_path=project_path)),
