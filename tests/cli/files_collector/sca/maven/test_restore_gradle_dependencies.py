@@ -387,7 +387,7 @@ class TestSubProjectsReport:
             pytest.param(True, True, id='monitor repository scan'),
         ],
     )
-    def test_sub_project_without_build_file_is_reported(
+    def test_sub_project_without_build_file_is_attached_to_the_root(
         self, tmp_path: Path, monitor: bool, relative_paths: bool
     ) -> None:
         tree = _TREE.format('org.example:lib:1.0')
@@ -398,8 +398,10 @@ class TestSubProjectsReport:
             relative_paths=relative_paths,
         )
 
-        assert documents[f'server/proxy/{BUILD_GRADLE_DEP_TREE_FILE_NAME}'] == tree
-        assert ':server:proxy' in documents[f'server/proxy/{BUILD_GRADLE_FILE_NAME}']
+        assert documents == {
+            BUILD_GRADLE_FILE_NAME: '',
+            BUILD_GRADLE_DEP_TREE_FILE_NAME: f'{_NO_DEPENDENCIES}\n\n{tree}',
+        }
         assert list((tmp_path / 'server' / 'proxy').iterdir()) == []
 
     def test_nested_and_remapped_build_files_are_restored_without_locations(self, tmp_path: Path) -> None:
@@ -418,12 +420,33 @@ class TestSubProjectsReport:
 
         assert 'org.example:nested' in documents[f'a/b/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
         assert 'org.example:moved' in documents[f'elsewhere/impl/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
-        assert documents[f'a/b/{BUILD_GRADLE_FILE_NAME}'] == ''
+        assert documents[BUILD_GRADLE_DEP_TREE_FILE_NAME] == _NO_DEPENDENCIES
+
+    def test_versions_of_the_root_and_of_each_sub_project_are_kept(self, tmp_path: Path) -> None:
+        trees = [_TREE.format(f'org.example:lib:{version}.0') for version in (1, 2, 3)]
+        documents = self._collect(tmp_path, [(':', '', trees[0]), (':a', 'a', trees[1]), (':b', 'b', trees[2])])
+
+        assert documents[BUILD_GRADLE_DEP_TREE_FILE_NAME] == '\n\n'.join(trees)
 
     def test_project_without_dependencies_is_not_added(self, tmp_path: Path) -> None:
         documents = self._collect(tmp_path, [(':', '', _NO_DEPENDENCIES), (':group', 'group', _NO_DEPENDENCIES)])
 
-        assert set(documents) == {BUILD_GRADLE_FILE_NAME, BUILD_GRADLE_DEP_TREE_FILE_NAME}
+        assert documents[BUILD_GRADLE_DEP_TREE_FILE_NAME] == _NO_DEPENDENCIES
+
+    def test_failed_root_does_not_hide_the_sub_projects(self, tmp_path: Path) -> None:
+        tree = _TREE.format('org.example:lib:1.0')
+        documents = self._collect(tmp_path, [(':', '', None), (':a', 'a', tree)], exit_ok=False)
+
+        assert documents[BUILD_GRADLE_DEP_TREE_FILE_NAME] == tree
+
+    def test_failed_root_stops_the_scan_with_stop_on_error(self, tmp_path: Path) -> None:
+        with pytest.raises(FileCollectionError, match=BUILD_GRADLE_FILE_NAME):
+            self._collect(
+                tmp_path,
+                [(':', '', None), (':a', 'a', _TREE.format('org.example:lib:1.0'))],
+                exit_ok=False,
+                stop_on_error=True,
+            )
 
     def test_failed_project_does_not_hide_the_others(self, tmp_path: Path) -> None:
         documents = self._collect(
@@ -432,22 +455,25 @@ class TestSubProjectsReport:
             exit_ok=False,
         )
 
-        assert f'ok/{BUILD_GRADLE_DEP_TREE_FILE_NAME}' in documents
-        assert f'bad/{BUILD_GRADLE_DEP_TREE_FILE_NAME}' not in documents
+        assert 'org.example:lib' in documents[BUILD_GRADLE_DEP_TREE_FILE_NAME]
 
     def test_failed_project_stops_the_scan_with_stop_on_error(self, tmp_path: Path) -> None:
         with pytest.raises(FileCollectionError, match=':bad'):
             self._collect(tmp_path, [(':', '', _NO_DEPENDENCIES), (':bad', 'bad', None)], stop_on_error=True)
 
-    def test_cycodeignore_applies_to_generated_documents(self, tmp_path: Path) -> None:
+    def test_cycodeignore_applies_to_sub_projects_without_build_file(self, tmp_path: Path) -> None:
         (tmp_path / '.cycodeignore').write_text('ignored/\n')
-        tree = _TREE.format('org.example:lib:1.0')
         documents = self._collect(
-            tmp_path, [(':', '', _NO_DEPENDENCIES), (':ignored', 'ignored', tree), (':kept', 'kept', tree)]
+            tmp_path,
+            [
+                (':', '', _NO_DEPENDENCIES),
+                (':ignored', 'ignored', _TREE.format('org.example:ignored:1.0')),
+                (':kept', 'kept', _TREE.format('org.example:kept:1.0')),
+            ],
         )
 
-        assert f'kept/{BUILD_GRADLE_FILE_NAME}' in documents
-        assert not any(path.startswith('ignored/') for path in documents)
+        assert 'org.example:kept' in documents[BUILD_GRADLE_DEP_TREE_FILE_NAME]
+        assert 'org.example:ignored' not in documents[BUILD_GRADLE_DEP_TREE_FILE_NAME]
 
     def test_failed_project_in_cycodeignore_does_not_stop_the_scan(self, tmp_path: Path) -> None:
         (tmp_path / '.cycodeignore').write_text('legacy/\n')
@@ -475,7 +501,24 @@ class TestSubProjectsReport:
             tmp_path, [(':', '', _NO_DEPENDENCIES), (':a', 'a', _TREE.format('org.example:resolved:1.0'))]
         )
 
-        assert 'org.example:provided' in documents[f'a/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert 'org.example:provided' in documents[BUILD_GRADLE_DEP_TREE_FILE_NAME]
+        assert 'org.example:resolved' not in documents[BUILD_GRADLE_DEP_TREE_FILE_NAME]
+
+    def test_sub_projects_are_added_to_a_user_provided_root_tree(self, tmp_path: Path) -> None:
+        provided_tree = _TREE.format('org.example:provided:1.0')
+        (tmp_path / BUILD_GRADLE_DEP_TREE_FILE_NAME).write_text(provided_tree)
+        tree = _TREE.format('org.example:lib:1.0')
+        documents = self._collect(tmp_path, [(':', '', _TREE.format('org.example:resolved:1.0')), (':a', 'a', tree)])
+
+        assert documents[BUILD_GRADLE_DEP_TREE_FILE_NAME] == f'{provided_tree}\n\n{tree}'
+        assert (tmp_path / BUILD_GRADLE_DEP_TREE_FILE_NAME).read_text() == provided_tree
+
+    def test_warns_when_a_root_lock_file_hides_the_sub_projects(self, tmp_path: Path) -> None:
+        (tmp_path / 'gradle.lockfile').touch()
+        with patch(f'{_GRADLE_MODULE}.logger') as logger:
+            self._collect(tmp_path, [(':', '', _NO_DEPENDENCIES), (':a', 'a', _TREE.format('org.example:lib:1.0'))])
+
+        assert 'gradle.lockfile' in logger.warning.call_args.args[0]
 
     def test_falls_back_to_a_run_per_manifest_when_the_report_fails(self, tmp_path: Path) -> None:
         restore = _sub_projects_restore(tmp_path, _PROJECTS_OUTPUT_WITH_LOCATIONS)
@@ -488,7 +531,6 @@ class TestSubProjectsReport:
             patch(f'{_BASE_MODULE}.shell', return_value='tree') as shell,
         ):
             document = restore.restore(Document(str(manifest), '', absolute_path=str(manifest)))
-            assert restore.get_additional_documents([], lambda _: False) == []
 
         assert document.content == 'tree'
         assert shell.call_args.kwargs['command'][1] == ':a:dependencies'
@@ -573,7 +615,8 @@ class TestOtherBuilds:
         )
 
         assert 'org.example:libs' in documents[f'libs/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
-        assert 'org.example:a' in documents[f'libs/a/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert 'org.example:a' in documents[f'libs/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert documents[BUILD_GRADLE_DEP_TREE_FILE_NAME] == _NO_DEPENDENCIES
         assert report_dirs == ['.', 'libs']
         assert commands == []
 
@@ -597,6 +640,29 @@ class TestOtherBuilds:
             assert f'org.example:{name}:' in documents[f'{directory}/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
         assert report_dirs == ['.', 'a', 'b']
         assert commands == []
+
+    @pytest.mark.parametrize('root_is_ignored', [False, True])
+    def test_warns_when_the_root_has_no_build_file_to_attach_to(self, tmp_path: Path, root_is_ignored: bool) -> None:
+        self._touch(tmp_path, 'settings.gradle', 'a/build.gradle')
+        (tmp_path / 'b').mkdir()
+        if root_is_ignored:
+            self._touch(tmp_path, 'build.gradle')
+            (tmp_path / '.cycodeignore').write_text('/build.gradle\n')
+
+        with patch(f'{_GRADLE_MODULE}.logger') as logger:
+            documents, _, _ = self._scan(
+                tmp_path,
+                {
+                    '.': [
+                        (':', '', _NO_DEPENDENCIES),
+                        (':a', 'a', _TREE.format('org.example:a:1.0')),
+                        (':b', 'b', _TREE.format('org.example:b:1.0')),
+                    ]
+                },
+            )
+
+        assert 'org.example:b' not in documents[f'a/{BUILD_GRADLE_DEP_TREE_FILE_NAME}']
+        assert logger.warning.call_args.args[1]['projects'] == [':b']
 
     def test_other_build_falls_back_to_its_own_run_when_the_report_fails(self, tmp_path: Path) -> None:
         self._touch(tmp_path, 'settings.gradle', 'build.gradle', 'libs/settings.gradle', 'libs/build.gradle')

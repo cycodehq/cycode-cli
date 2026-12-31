@@ -155,35 +155,6 @@ def _try_restore_dependencies(
     return restore_dependencies_document
 
 
-def _get_restore_handlers(ctx: typer.Context, is_git_diff: bool) -> list[BaseRestoreDependencies]:
-    build_dep_tree_timeout = int(os.getenv('CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS', BUILD_DEP_TREE_TIMEOUT))
-    logger.debug(
-        'SCA restore handler timeout, %s',
-        {
-            'timeout_sec': build_dep_tree_timeout,
-            'source': 'env' if os.getenv('CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS') else 'default',
-        },
-    )
-    return [
-        RestoreGradleDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreMavenDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreSbtDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreGoDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreNugetDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreYarnDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestorePnpmDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreBunDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreDenoDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreNpmDependencies(ctx, is_git_diff, build_dep_tree_timeout),  # Must be after Yarn, Pnpm & Bun for fallback
-        RestoreRubyDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreUvDependencies(ctx, is_git_diff, build_dep_tree_timeout),  # Must be before Poetry for pyproject.toml
-        RestorePoetryDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestorePipDependencies(ctx, is_git_diff, build_dep_tree_timeout),  # Must be after Uv & Poetry (pyproject.toml)
-        RestorePipenvDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-        RestoreComposerDependencies(ctx, is_git_diff, build_dep_tree_timeout),
-    ]
-
-
 def _get_ignore_check(ctx: typer.Context) -> Callable[[str], bool]:
     """Return a check of the user's exclusions for absolute paths that file discovery never saw."""
     scan_root = get_path_from_context(ctx)
@@ -207,6 +178,35 @@ def _get_ignore_check(ctx: typer.Context) -> Callable[[str], bool]:
     return is_ignored
 
 
+def _get_restore_handlers(ctx: typer.Context, is_git_diff: bool) -> list[BaseRestoreDependencies]:
+    build_dep_tree_timeout = int(os.getenv('CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS', BUILD_DEP_TREE_TIMEOUT))
+    logger.debug(
+        'SCA restore handler timeout, %s',
+        {
+            'timeout_sec': build_dep_tree_timeout,
+            'source': 'env' if os.getenv('CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS') else 'default',
+        },
+    )
+    return [
+        RestoreGradleDependencies(ctx, is_git_diff, build_dep_tree_timeout, is_ignored=_get_ignore_check(ctx)),
+        RestoreMavenDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreSbtDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreGoDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreNugetDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreYarnDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestorePnpmDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreBunDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreDenoDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreNpmDependencies(ctx, is_git_diff, build_dep_tree_timeout),  # Must be after Yarn, Pnpm & Bun for fallback
+        RestoreRubyDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreUvDependencies(ctx, is_git_diff, build_dep_tree_timeout),  # Must be before Poetry for pyproject.toml
+        RestorePoetryDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestorePipDependencies(ctx, is_git_diff, build_dep_tree_timeout),  # Must be after Uv & Poetry (pyproject.toml)
+        RestorePipenvDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+        RestoreComposerDependencies(ctx, is_git_diff, build_dep_tree_timeout),
+    ]
+
+
 def _add_dependencies_tree_documents(
     ctx: typer.Context, documents_to_scan: list[Document], is_git_diff: bool = False
 ) -> None:
@@ -219,7 +219,6 @@ def _add_dependencies_tree_documents(
 
     documents_to_add: dict[str, Document] = {document.path: document for document in documents_to_scan}
     restore_dependencies_list = _get_restore_handlers(ctx, is_git_diff)
-    is_ignored = _get_ignore_check(ctx)
 
     for restore_dependencies in restore_dependencies_list:
         for document in documents_to_scan:
@@ -236,9 +235,6 @@ def _add_dependencies_tree_documents(
             else:
                 logger.debug('Adding dependencies tree document, %s', restore_dependencies_document.path)
                 documents_to_add[restore_dependencies_document.path] = restore_dependencies_document
-
-        for document in restore_dependencies.get_additional_documents(documents_to_scan, is_ignored):
-            documents_to_add.setdefault(document.path, document)
 
     logger.debug('Finished adding dependencies tree documents, %s', {'documents_count': len(documents_to_add)})
 
