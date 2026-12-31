@@ -26,10 +26,13 @@ class RequestSslError(RequestConnectionError): ...
 
 
 class RequestHttpError(RequestError):
-    def __init__(self, status_code: int, error_message: str, response: Response) -> None:
+    def __init__(
+        self, status_code: int, error_message: str, response: Response, api_error_code: str | None = None
+    ) -> None:
         self.status_code = status_code
         self.error_message = error_message
         self.response = response
+        self.api_error_code = api_error_code
         super().__init__(self.error_message)
 
     def __str__(self) -> str:

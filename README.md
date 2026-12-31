@@ -1622,16 +1622,48 @@ Using this command, you can import an SBOM file from your file system into Cycod
 
 The following options are available for use with this command:
 
-| Option                                             | Description                                | Required | Default                                               |
-|----------------------------------------------------|--------------------------------------------|----------|-------------------------------------------------------|
-| `-n, --name TEXT`                                  | Display name of the SBOM                   | Yes      |                                                       |
-| `-v, --vendor TEXT`                                | Name of the entity that provided the SBOM  | Yes      |                                                       |
-| `-l, --label TEXT`                                 | Attach label to the SBOM                   | No       |                                                       |
-| `-o, --owner TEXT`                                 | Email address of the Cycode user that serves as point of contact for this SBOM | No |                         |
-| `-b, --business-impact [High \| Medium \| Low]`    | Business Impact                            | No       | Medium                                                |
+| Option                                          | Description                                                                    | Required            | Default |
+|-------------------------------------------------|--------------------------------------------------------------------------------|---------------------|---------|
+| `-n, --name TEXT`                               | Display name of the SBOM                                                       | Yes, without `--id` |         |
+| `-v, --vendor TEXT`                             | Name of the entity that provided the SBOM                                      | Yes, without `--id` |         |
+| `-l, --label TEXT`                              | Attach label to the SBOM                                                       | No                  |         |
+| `-o, --owner TEXT`                              | Email address of the Cycode user that serves as point of contact for this SBOM | No                  |         |
+| `-b, --business-impact [High \| Medium \| Low]` | Business Impact                                                                | No                  | Low     |
+| `--id TEXT`                                     | ID of an imported SBOM to [replace](#replacing-an-imported-sbom)               | No                  |         |
 
 For example:\
-`cycode import sbom --name example-sbom --vendor cycode -label tag1 -label tag2 --owner example@cycode.com /path/to/local/project`
+`cycode import sbom --name example-sbom --vendor cycode --label tag1 --label tag2 --owner example@cycode.com /path/to/sbom.json`
+
+The command prints the ID of the imported SBOM. Keep it if you want to replace the SBOM later. If the import fails, the command exits with code 1.
+
+### Replacing an Imported SBOM
+
+To replace the file of an SBOM that you already imported, pass its ID with `--id`:
+
+`cycode import sbom --id "example-sbom::7c9e6679-7425-40de-944b-e07fc1f90ae7" /path/to/sbom.json`
+
+Only the file is replaced. The name, vendor, labels, owners and business impact stay the same, and the command ignores these options with a warning.
+
+> [!IMPORTANT]
+> Every replace gives the SBOM a new ID, and the previous ID stops working. Use the ID that the command prints for the next replace.
+
+To read the ID in a script, use the JSON output:
+
+```bash
+NEW_SBOM_ID=$(cycode --output json import sbom --id "$SBOM_ID" /path/to/sbom.json | jq -re '.data.id') && SBOM_ID=$NEW_SBOM_ID
+```
+
+### Import Errors in JSON Output
+
+If Cycode rejects the SBOM and gives a reason code, the JSON output has it in `api_error_code`. Without a reason code, the field is left out.
+
+```json
+{
+  "error": "cycode_error",
+  "message": "Cycode was unable to import this SBOM (...)",
+  "api_error_code": "empty_sbom"
+}
+```
 
 # Scan Logs
 

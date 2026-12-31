@@ -112,6 +112,13 @@ def _should_retry_exception(exception: BaseException) -> bool:
     return is_request_error or is_server_error
 
 
+def _should_retry_request(retry_state: 'RetryCallState') -> bool:
+    if not retry_state.kwargs.get('retry_on_failure', True):
+        return False
+
+    return retry_if_exception(_should_retry_exception)(retry_state)
+
+
 class UploadProgressTracker:
     """File-like wrapper that tracks bytes read during upload and fires a progress callback."""
 
@@ -218,7 +225,7 @@ class CycodeClientBase:
             self._handle_exception(e)
 
     @retry(
-        retry=retry_if_exception(_should_retry_exception),
+        retry=_should_retry_request,
         stop=_RETRY_STOP_STRATEGY,
         wait=_RETRY_WAIT_STRATEGY,
         reraise=True,
@@ -231,6 +238,8 @@ class CycodeClientBase:
         headers: dict | None = None,
         without_auth: bool = False,
         hide_response_content_log: bool = False,
+        *,  # _should_retry_request sees retry_on_failure only when it is passed by keyword
+        retry_on_failure: bool = True,  # read by _should_retry_request; False for requests that are unsafe to repeat
         **kwargs,
     ) -> Response:
         url = self.build_full_url(self.api_url, endpoint)
