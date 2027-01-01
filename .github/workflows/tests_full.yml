@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Run Cimon
         if: matrix.os == 'ubuntu-latest'
-        uses: cycodelabs/cimon-action@6411f3a242a872135b4cebd84c5c12097f222a3a # v1.0.7
+        uses: cycodelabs/cimon-action@c76571d2ebc37c0dc60e1e763b43a70f3596f4ba # v1.0.8
         with:
           client-id: ${{ secrets.CIMON_CLIENT_ID }}
           secret: ${{ secrets.CIMON_SECRET }}
