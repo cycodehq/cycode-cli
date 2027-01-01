@@ -586,14 +586,14 @@ ssh = ["bcrypt (>=3.1.5)"]
 
 [[package]]
 name = "dunamai"
-version = "1.26.3"
+version = "1.26.5"
 description = "Dynamic version generation"
 optional = false
 python-versions = ">=3.5"
 groups = ["executable"]
 files = [
-    {file = "dunamai-1.26.3-py3-none-any.whl", hash = "sha256:cc486963f21ad5b5b20d95424909ff5029990241eea3e2272865e1542c5fd19f"},
-    {file = "dunamai-1.26.3.tar.gz", hash = "sha256:fe2f732186710ee5048044fdbef6c76c6afbb9ee7de4f6d00cf34256e9ec2e7f"},
+    {file = "dunamai-1.26.5-py3-none-any.whl", hash = "sha256:91099127a6a16dbcb08c941d5a07879d8b24eb2096368dc37750e681573eedc4"},
+    {file = "dunamai-1.26.5.tar.gz", hash = "sha256:b1435d8d2b0aceef240cde8e8f6ba910e85b1aa0e22fa9e21454d2d22fb0a89c"},
 ]
 
 [package.dependencies]
@@ -2147,4 +2147,4 @@ standard = ["httptools (>=0.8.0)", "python-dotenv (>=0.13)", "pyyaml (>=5.1)", "
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.10"
-content-hash = "fe3536b016284032f2c93f7a266c771e8f4c5ab967d9e78baa6c9596470bd6bd"
+content-hash = "a8d349c0f9e555ed5c7d265ff924648c5dba6ab8230b61fd9beaa8d9677d2d07"
