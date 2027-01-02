@@ -45,6 +45,7 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
         super().__init__(ctx, is_git_diff, command_timeout, create_output_file_manually=True)
         # File discovery never sees a project without a build file, so its exclusions are checked here
         self._is_ignored = is_ignored
+        self._ignored_wrapper_path: str | None = None
         self.gradle_executable = self._resolve_gradle_executable()
         if projects is None:
             projects = set()
@@ -59,7 +60,9 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
             wrapper_name = GRADLEW_BAT_FILE_NAME if platform.system() == 'Windows' else GRADLEW_FILE_NAME
             wrapper_path = os.path.join(scan_root, wrapper_name)
             if os.path.isfile(wrapper_path):
-                return os.path.abspath(wrapper_path)  # Gradle also runs from other directories
+                if self.ctx.obj.get('allow_gradle_wrapper', False):
+                    return os.path.abspath(wrapper_path)  # Gradle also runs from other directories
+                self._ignored_wrapper_path = wrapper_path
         return GRADLE_EXECUTABLE
 
     def is_gradle_sub_projects(self) -> bool:
@@ -68,7 +71,17 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
     def is_project(self, document: Document) -> bool:
         return document.path.endswith(BUILD_GRADLE_FILE_NAME) or document.path.endswith(BUILD_GRADLE_KTS_FILE_NAME)
 
+    def _warn_about_ignored_wrapper(self) -> None:
+        if self._ignored_wrapper_path:
+            logger.warning(
+                'Using the system Gradle instead of the Gradle wrapper of the scanned project, %s. '
+                'If you trust this project, use --allow-gradle-wrapper to run its wrapper',
+                self._ignored_wrapper_path,
+            )
+            self._ignored_wrapper_path = None  # warn once per scan
+
     def try_restore_dependencies(self, document: Document) -> Document | None:
+        self._warn_about_ignored_wrapper()
         if not self.is_gradle_sub_projects():
             return super().try_restore_dependencies(document)
 

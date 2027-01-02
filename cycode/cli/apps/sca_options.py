@@ -24,6 +24,17 @@ GradleAllSubProjectsOption = Annotated[
     ),
 ]
 
+AllowGradleWrapperOption = Annotated[
+    bool,
+    typer.Option(
+        '--allow-gradle-wrapper',
+        envvar='CYCODE_ALLOW_GRADLE_WRAPPER',
+        help='When specified, Cycode will run the Gradle wrapper (gradlew) of the scanned project instead of '
+        'the system Gradle. Use [b]only[/] with code you trust!',
+        rich_help_panel=_SCA_RICH_HELP_PANEL,
+    ),
+]
+
 MavenSettingsFileOption = Annotated[
     Path | None,
     typer.Option(
@@ -51,8 +62,10 @@ def apply_sca_restore_options_to_context(
     gradle_all_sub_projects: bool,
     maven_settings_file: Path | None,
     stop_on_error: bool = False,
+    allow_gradle_wrapper: bool = False,
 ) -> None:
     ctx.obj['no_restore'] = no_restore
     ctx.obj['gradle_all_sub_projects'] = gradle_all_sub_projects
     ctx.obj['maven_settings_file'] = maven_settings_file
     ctx.obj['stop_on_error'] = stop_on_error
+    ctx.obj['allow_gradle_wrapper'] = allow_gradle_wrapper

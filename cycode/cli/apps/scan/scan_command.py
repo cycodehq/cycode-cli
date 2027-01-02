@@ -7,6 +7,7 @@ import typer
 
 from cycode.cli.apps.activation_manager import report_cli_activation, should_report_cli_activation
 from cycode.cli.apps.sca_options import (
+    AllowGradleWrapperOption,
     GradleAllSubProjectsOption,
     MavenSettingsFileOption,
     NoRestoreOption,
@@ -109,6 +110,7 @@ def scan_command(
     ] = False,
     no_restore: NoRestoreOption = False,
     gradle_all_sub_projects: GradleAllSubProjectsOption = False,
+    allow_gradle_wrapper: AllowGradleWrapperOption = False,
     maven_settings_file: MavenSettingsFileOption = None,
     export_type: Annotated[
         ExportTypeOption,
@@ -167,7 +169,9 @@ def scan_command(
     ctx.obj['severity_threshold'] = severity_threshold
     ctx.obj['monitor'] = monitor
     ctx.obj['report'] = report
-    apply_sca_restore_options_to_context(ctx, no_restore, gradle_all_sub_projects, maven_settings_file, stop_on_error)
+    apply_sca_restore_options_to_context(
+        ctx, no_restore, gradle_all_sub_projects, maven_settings_file, stop_on_error, allow_gradle_wrapper
+    )
 
     scan_client = get_scan_cycode_client(ctx)
     ctx.obj['client'] = scan_client

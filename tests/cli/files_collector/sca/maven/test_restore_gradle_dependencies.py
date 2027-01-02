@@ -60,31 +60,59 @@ class TestResolveGradleExecutable:
     def test_falls_back_to_gradle_when_no_wrapper(self, restore_gradle: RestoreGradleDependencies) -> None:
         assert restore_gradle.gradle_executable == GRADLE_EXECUTABLE
 
-    def test_prefers_gradlew_wrapper_on_posix(self, mock_ctx: typer.Context, tmp_path: Path) -> None:
-        wrapper = tmp_path / GRADLEW_FILE_NAME
-        wrapper.write_text('#!/bin/sh\n')
-        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Linux'):
-            restore = RestoreGradleDependencies(mock_ctx, is_git_diff=False, command_timeout=30)
-        assert restore.gradle_executable == str(wrapper)
+    @pytest.fixture
+    def wrapper_ctx(self, mock_ctx: typer.Context) -> typer.Context:
+        mock_ctx.obj['allow_gradle_wrapper'] = True
+        return mock_ctx
 
-    def test_prefers_gradlew_bat_on_windows(self, mock_ctx: typer.Context, tmp_path: Path) -> None:
-        wrapper = tmp_path / GRADLEW_BAT_FILE_NAME
-        wrapper.write_text('@echo off\n')
-        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Windows'):
-            restore = RestoreGradleDependencies(mock_ctx, is_git_diff=False, command_timeout=30)
-        assert restore.gradle_executable == str(wrapper)
-
-    def test_posix_ignores_bat_wrapper(self, mock_ctx: typer.Context, tmp_path: Path) -> None:
+    @pytest.mark.parametrize('system', ['Linux', 'Windows'])
+    def test_wrapper_is_not_used_by_default(self, mock_ctx: typer.Context, tmp_path: Path, system: str) -> None:
+        (tmp_path / GRADLEW_FILE_NAME).write_text('#!/bin/sh\n')
         (tmp_path / GRADLEW_BAT_FILE_NAME).write_text('@echo off\n')
-        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Linux'):
+        with patch(f'{_GRADLE_MODULE}.platform.system', return_value=system):
             restore = RestoreGradleDependencies(mock_ctx, is_git_diff=False, command_timeout=30)
         assert restore.gradle_executable == GRADLE_EXECUTABLE
 
-    def test_wrapper_is_threaded_into_get_commands(self, mock_ctx: typer.Context, tmp_path: Path) -> None:
+    def test_warns_once_about_ignored_wrapper(self, mock_ctx: typer.Context, tmp_path: Path) -> None:
+        (tmp_path / GRADLEW_FILE_NAME).write_text('#!/bin/sh\n')
+        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Linux'):
+            restore = RestoreGradleDependencies(mock_ctx, is_git_diff=False, command_timeout=30)
+
+        manifest = str(tmp_path / BUILD_GRADLE_FILE_NAME)
+        document = Document(manifest, '', absolute_path=manifest)
+        with (
+            patch(f'{_BASE_MODULE}.execute_commands', return_value=None),
+            patch(f'{_GRADLE_MODULE}.logger.warning') as warning,
+        ):
+            restore.try_restore_dependencies(document)
+            restore.try_restore_dependencies(document)
+        warning.assert_called_once()
+
+    def test_prefers_gradlew_wrapper_on_posix(self, wrapper_ctx: typer.Context, tmp_path: Path) -> None:
         wrapper = tmp_path / GRADLEW_FILE_NAME
         wrapper.write_text('#!/bin/sh\n')
         with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Linux'):
-            restore = RestoreGradleDependencies(mock_ctx, is_git_diff=False, command_timeout=30)
+            restore = RestoreGradleDependencies(wrapper_ctx, is_git_diff=False, command_timeout=30)
+        assert restore.gradle_executable == str(wrapper)
+
+    def test_prefers_gradlew_bat_on_windows(self, wrapper_ctx: typer.Context, tmp_path: Path) -> None:
+        wrapper = tmp_path / GRADLEW_BAT_FILE_NAME
+        wrapper.write_text('@echo off\n')
+        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Windows'):
+            restore = RestoreGradleDependencies(wrapper_ctx, is_git_diff=False, command_timeout=30)
+        assert restore.gradle_executable == str(wrapper)
+
+    def test_posix_ignores_bat_wrapper(self, wrapper_ctx: typer.Context, tmp_path: Path) -> None:
+        (tmp_path / GRADLEW_BAT_FILE_NAME).write_text('@echo off\n')
+        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Linux'):
+            restore = RestoreGradleDependencies(wrapper_ctx, is_git_diff=False, command_timeout=30)
+        assert restore.gradle_executable == GRADLE_EXECUTABLE
+
+    def test_wrapper_is_threaded_into_get_commands(self, wrapper_ctx: typer.Context, tmp_path: Path) -> None:
+        wrapper = tmp_path / GRADLEW_FILE_NAME
+        wrapper.write_text('#!/bin/sh\n')
+        with patch(f'{_GRADLE_MODULE}.platform.system', return_value='Linux'):
+            restore = RestoreGradleDependencies(wrapper_ctx, is_git_diff=False, command_timeout=30)
         commands = restore.get_commands(str(tmp_path / BUILD_GRADLE_FILE_NAME))
         assert commands == [[str(wrapper), '-p', str(tmp_path), 'dependencies', '-q', '--console', 'plain']]
 
@@ -92,7 +120,7 @@ class TestResolveGradleExecutable:
         wrapper = tmp_path / GRADLEW_FILE_NAME
         wrapper.write_text('#!/bin/sh\n')
         ctx = MagicMock(spec=typer.Context)
-        ctx.obj = {'monitor': False, 'gradle_all_sub_projects': True}
+        ctx.obj = {'monitor': False, 'gradle_all_sub_projects': True, 'allow_gradle_wrapper': True}
         ctx.params = {'path': str(tmp_path)}
         module_project = tmp_path / 'module-a'
         module_project.mkdir()
@@ -679,7 +707,7 @@ def test_wrapper_path_is_absolute_for_a_relative_scan_path(tmp_path: Path, monke
     (tmp_path / 'repo' / wrapper).touch()
     monkeypatch.chdir(tmp_path)
     ctx = MagicMock(spec=typer.Context)
-    ctx.obj = {}
+    ctx.obj = {'allow_gradle_wrapper': True}
     ctx.params = {'path': 'repo'}
 
     executable = RestoreGradleDependencies(ctx, is_git_diff=False, command_timeout=30).gradle_executable

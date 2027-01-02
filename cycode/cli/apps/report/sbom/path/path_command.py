@@ -7,6 +7,7 @@ import typer
 from cycode.cli import consts
 from cycode.cli.apps.report.sbom.common import create_sbom_report, send_report_feedback
 from cycode.cli.apps.sca_options import (
+    AllowGradleWrapperOption,
     GradleAllSubProjectsOption,
     MavenSettingsFileOption,
     NoRestoreOption,
@@ -30,10 +31,13 @@ def path_command(
     ],
     no_restore: NoRestoreOption = False,
     gradle_all_sub_projects: GradleAllSubProjectsOption = False,
+    allow_gradle_wrapper: AllowGradleWrapperOption = False,
     maven_settings_file: MavenSettingsFileOption = None,
     stop_on_error: StopOnErrorOption = False,
 ) -> None:
-    apply_sca_restore_options_to_context(ctx, no_restore, gradle_all_sub_projects, maven_settings_file, stop_on_error)
+    apply_sca_restore_options_to_context(
+        ctx, no_restore, gradle_all_sub_projects, maven_settings_file, stop_on_error, allow_gradle_wrapper
+    )
 
     client = get_report_cycode_client(ctx)
     report_parameters = ctx.obj['report_parameters']

@@ -805,6 +805,7 @@ The Cycode CLI application offers several types of scans so that you can choose 
 | `--no-restore`                                             | When specified, Cycode will not run the restore command. This will scan direct dependencies ONLY!                                |
 | `--stop-on-error`                                          | Abort the scan if any file collection or dependency restore failure occurs, instead of skipping the failed file and continuing.   |
 | `--gradle-all-sub-projects`                                | Run gradle restore command for all sub projects. This should be run from                                                         |
+| `--allow-gradle-wrapper`                                   | Run the Gradle wrapper (`gradlew`) of the scanned project instead of the system Gradle. Use only with code you trust. See [Lock Restore](#lock-restore-option). |
 | `--maven-settings-file`                                    | For Maven only, allows using a custom [settings.xml](https://maven.apache.org/settings.html) file when scanning for dependencies |
 | `--help`                                                   | Show options for given command.                                                                                                  |
 
@@ -914,6 +915,9 @@ In the previous example, if you wanted to only run an SCA scan on malicious pack
 
 When running an SCA scan, Cycode CLI automatically attempts to restore (generate) a dependency lockfile for each supported manifest file it finds. This allows scanning transitive dependencies, not just the ones listed directly in the manifest. To skip this step and scan only direct dependencies, use the `--no-restore` flag.
 
+> [!WARNING]
+> Restore runs build tools on the scanned project, and some of them, such as Gradle, run code from it. Use `--no-restore` when you scan code you don't trust.
+
 The following ecosystems support automatic lockfile restoration:
 
 | Ecosystem | Manifest file | Lockfile generated | Tool invoked (when lockfile is absent) |
@@ -934,6 +938,8 @@ The following ecosystems support automatic lockfile restoration:
 | PHP Composer | `composer.json` | `composer.lock` | `composer update --no-cache --no-install --no-scripts --ignore-platform-reqs` |
 
 If a lockfile already exists alongside the manifest, Cycode reads it directly without running any install command.
+
+**Gradle wrapper:** Cycode uses the `gradle` installed on your machine and doesn't run the `gradlew` script of the scanned project. To run the wrapper of a project you trust, use `--allow-gradle-wrapper` or set the `CYCODE_ALLOW_GRADLE_WRAPPER` environment variable to `true`.
 
 **Gradle multi-project builds:** Use `--gradle-all-sub-projects` from the root of the build to cover every sub-project, including nested ones and those configured from the root `build.gradle` or another shared file. Cycode reports the dependencies of a sub-project that has no `build.gradle` or `build.gradle.kts` of its own under the root build file, as indirect dependencies and without the sub-project's name. This requires a build file at the root of the build; without one, these sub-projects are skipped with a warning. If the root also has a `gradle.lockfile`, Cycode reads it instead, so these sub-projects can be missing from the results. Other Gradle builds in the scanned directory, such as `buildSrc`, included builds, and separate builds, are restored too. Each build is restored in one Gradle run, whose time limit is `CYCODE_BUILD_DEP_TREE_TIMEOUT_SECONDS` (default: 180) multiplied by the number of sub-projects.
 
@@ -1627,6 +1633,7 @@ The `path` subcommand supports the following additional options:
 |-----------------------------|-------------------------------------------------------------------------------------------------------------------------------------|
 | `--no-restore`              | Skip lockfile restoration and scan direct dependencies only. See [Lock Restore Option](#lock-restore-option) for details.           |
 | `--gradle-all-sub-projects` | Run the Gradle restore command for all sub-projects (use from the root of a multi-project Gradle build).                           |
+| `--allow-gradle-wrapper`    | Run the Gradle wrapper (`gradlew`) of the scanned project instead of the system Gradle. Use only with code you trust.               |
 | `--maven-settings-file`     | For Maven only, allows using a custom [settings.xml](https://maven.apache.org/settings.html) file when building the dependency tree. |
 
 # Import Command

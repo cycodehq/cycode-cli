@@ -1,15 +1,31 @@
+import os
 import subprocess
 import time
 
 import click
 import typer
 
+from cycode.cli.config import (
+    CYCODE_CLIENT_ID_ENV_VAR_NAME,
+    CYCODE_CLIENT_SECRET_ENV_VAR_NAME,
+    CYCODE_ID_TOKEN_ENV_VAR_NAME,
+)
 from cycode.logger import get_logger
 
 _SUBPROCESS_DEFAULT_TIMEOUT_SEC = 60
+_CREDENTIALS_ENV_VAR_NAMES = {
+    CYCODE_CLIENT_ID_ENV_VAR_NAME,
+    CYCODE_CLIENT_SECRET_ENV_VAR_NAME,
+    CYCODE_ID_TOKEN_ENV_VAR_NAME,
+}
 
 
 logger = get_logger('SHELL')
+
+
+def _get_env_without_credentials() -> dict[str, str]:
+    """Build tools can run code of the scanned project, which must not get the credentials of Cycode."""
+    return {name: value for name, value in os.environ.items() if name.upper() not in _CREDENTIALS_ENV_VAR_NAMES}
 
 
 def shell(
@@ -23,7 +39,12 @@ def shell(
     try:
         start = time.monotonic()
         result = subprocess.run(  # noqa: S603
-            command, cwd=working_directory, timeout=timeout, check=True, capture_output=True
+            command,
+            cwd=working_directory,
+            timeout=timeout,
+            check=True,
+            capture_output=True,
+            env=_get_env_without_credentials(),
         )
         duration_sec = round(time.monotonic() - start, 2)
         stdout = result.stdout.decode('UTF-8').strip()
