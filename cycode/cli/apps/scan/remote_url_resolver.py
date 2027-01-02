@@ -100,9 +100,9 @@ def _try_get_git_remote_url(path: str) -> str | None:
     try:
         repo = git_proxy.get_repo(path, search_parent_directories=True)
         remote_url = repo.remotes[0].config_reader.get('url')
-        logger.debug('Found Git remote URL, %s', {'remote_url': remote_url, 'repo_path': repo.working_dir})
-        # Sanitize URL to remove any embedded credentials/tokens before returning
+        # Sanitize URL to remove any embedded credentials/tokens before logging and returning
         sanitized_url = sanitize_repository_url(remote_url)
+        logger.debug('Found Git remote URL, %s', {'remote_url': sanitized_url, 'repo_path': repo.working_dir})
         if sanitized_url != remote_url:
             logger.debug('Sanitized repository URL to remove credentials')
         return sanitized_url

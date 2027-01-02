@@ -1,3 +1,5 @@
+import pytest
+
 from cycode.cli.utils.url_utils import sanitize_repository_url
 
 
@@ -65,9 +67,9 @@ def test_sanitize_repository_url_bitbucket() -> None:
 
 
 def test_sanitize_repository_url_with_path_and_query() -> None:
-    """Test that URLs with paths, query params, and fragments are preserved."""
+    """Test that query params and fragments, which can hold tokens, are removed."""
     url = 'https://token@github.com/user/repo.git?ref=main#section'
-    expected = 'https://github.com/user/repo.git?ref=main#section'
+    expected = 'https://github.com/user/repo.git'
     assert sanitize_repository_url(url) == expected
 
 
@@ -78,3 +80,40 @@ def test_sanitize_repository_url_invalid_url() -> None:
     result = sanitize_repository_url(url)
     # Should return original since parsing fails
     assert result == url
+
+
+@pytest.mark.parametrize(
+    ('url', 'expected'),
+    [
+        ('https://github.com/user/repo.git?access_token=TOKEN', 'https://github.com/user/repo.git'),
+        ('https://github.com/user/repo.git#TOKEN', 'https://github.com/user/repo.git'),
+        ('ssh://user:TOKEN@github.com/user/repo.git', 'ssh://user@github.com/user/repo.git'),
+        ('SSH://user:TOKEN@github.com:22/user/repo.git', 'ssh://user@github.com:22/user/repo.git'),
+        ('https://user:TOKEN@github.com:99999/user/repo.git', None),
+        ('https://user:TOKEN@github.com:bad/user/repo.git', None),
+        ('https://user:TOKEN/part@github.com/user/repo.git', None),
+        ('https://user:TOKEN@[bad/user/repo.git', None),
+        ('https://user:TOK@EN@github.com/user/repo.git', 'https://github.com/user/repo.git'),
+        ('user:TOKEN@github.com/user/repo.git', 'github.com/user/repo.git'),
+        ('TOKEN@github.com/user/repo.git', 'github.com/user/repo.git'),
+        ('github.com/user/repo.git?access_token=TOKEN', 'github.com/user/repo.git'),
+    ],
+)
+def test_sanitize_repository_url_never_returns_credentials(url: str, expected: str | None) -> None:
+    assert sanitize_repository_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    'url',
+    [
+        'https://[::1]:8443/user/repo.git',
+        'file:///srv/git/repo.git',
+        '/srv/git/C#/repo.git',
+        'C:\\git\\repo@2.git',
+        'github.com:user/repo.git',
+        'deploy@github.com:user/repo.git',
+        'codecommit::us-east-1://profile@repo',
+    ],
+)
+def test_sanitize_repository_url_keeps_urls_without_credentials(url: str) -> None:
+    assert sanitize_repository_url(url) == url
