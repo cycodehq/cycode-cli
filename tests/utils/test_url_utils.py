@@ -95,6 +95,7 @@ def test_sanitize_repository_url_invalid_url() -> None:
         ('https://user:TOKEN@[bad/user/repo.git', None),
         ('https://user:TOK@EN@github.com/user/repo.git', 'https://github.com/user/repo.git'),
         ('user:TOKEN@github.com/user/repo.git', 'github.com/user/repo.git'),
+        ('TOKEN@github.com/user/repo.git', 'github.com/user/repo.git'),
         ('github.com/user/repo.git?access_token=TOKEN', 'github.com/user/repo.git'),
     ],
 )
@@ -110,6 +111,7 @@ def test_sanitize_repository_url_never_returns_credentials(url: str, expected: s
         '/srv/git/C#/repo.git',
         'C:\\git\\repo@2.git',
         'github.com:user/repo.git',
+        'deploy@github.com:user/repo.git',
         'codecommit::us-east-1://profile@repo',
     ],
 )

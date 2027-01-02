@@ -6,8 +6,8 @@ from cycode.logger import get_logger
 logger = get_logger('URL Utils')
 
 _SSH_SCHEMES = {'ssh', 'git+ssh', 'ssh+git'}
-# user:password@host/path without a scheme
-_SCHEMELESS_CREDENTIALS_REGEX = re.compile(r'^[^/\\@:]+:[^/\\@]+@')
+# user:password@host/path and token@host/path without a scheme. In git@host:path the username is a part of the address
+_SCHEMELESS_CREDENTIALS_REGEX = re.compile(r'^(?:[^/\\@:]+:[^/\\@]+@|[^/\\@:]+@(?=[^/\\@:]+(?:/|$)))')
 
 
 def _sanitize_schemeless_url(url: str) -> str:
