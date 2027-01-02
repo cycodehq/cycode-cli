@@ -26,9 +26,13 @@ def is_sub_path(path: str, sub_path: str) -> bool:
 
 
 def is_outside_of_roots(path: str, roots: tuple[str, ...]) -> bool:
-    """Tell whether the real location of the path, with symlinks resolved, is outside all the roots."""
+    """Tell whether the real location of the path, with symlinks resolved, is outside all the roots.
+
+    A root that is a file stands for its directory, because the files next to a scanned manifest belong to the scan.
+    """
     real_path = PurePath(os.path.realpath(path))
-    return not any(real_path.is_relative_to(os.path.realpath(root)) for root in roots)
+    root_dirs = (os.path.dirname(root) if os.path.isfile(root) else root for root in roots)
+    return not any(real_path.is_relative_to(os.path.realpath(root_dir)) for root_dir in root_dirs)
 
 
 def get_absolute_path(path: str) -> str:
