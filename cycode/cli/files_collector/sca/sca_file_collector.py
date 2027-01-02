@@ -30,7 +30,14 @@ from cycode.cli.files_collector.sca.sbt.restore_sbt_dependencies import RestoreS
 from cycode.cli.models import Document
 from cycode.cli.utils.git_proxy import git_proxy
 from cycode.cli.utils.ignore_utils import IgnoreFilterManager
-from cycode.cli.utils.path_utils import get_file_content, get_file_dir, get_path_from_context, join_paths
+from cycode.cli.utils.path_utils import (
+    get_file_content,
+    get_file_dir,
+    get_path_from_context,
+    get_scan_roots_from_context,
+    is_outside_of_roots,
+    join_paths,
+)
 from cycode.cli.utils.scan_utils import is_cycodeignore_allowed_by_scan_config
 from cycode.logger import get_logger
 
@@ -44,7 +51,10 @@ logger = get_logger('SCA File Collector')
 
 
 def _add_ecosystem_related_files_if_exists(
-    documents: list[Document], repo: 'Repo | None' = None, commit_rev: str | None = None
+    documents: list[Document],
+    repo: 'Repo | None' = None,
+    commit_rev: str | None = None,
+    working_copy_root: str | None = None,
 ) -> None:
     documents_to_add: list[Document] = []
     for doc in documents:
@@ -53,7 +63,9 @@ def _add_ecosystem_related_files_if_exists(
             logger.debug('Failed to resolve project file ecosystem: %s', doc.path)
             continue
 
-        documents_to_add.extend(_get_doc_ecosystem_related_project_files(doc, documents, ecosystem, commit_rev, repo))
+        documents_to_add.extend(
+            _get_doc_ecosystem_related_project_files(doc, documents, ecosystem, commit_rev, repo, working_copy_root)
+        )
 
     documents.extend(documents_to_add)
 
@@ -82,11 +94,16 @@ def perform_sca_pre_commit_scan_actions(
     _add_ecosystem_related_files_if_exists(from_ref_documents, repo, base_ref)
     # working copy documents reflect the live filesystem (staged, or staged+unstaged), so their
     # related project files must also be read from disk, not from a commit tree.
-    _add_ecosystem_related_files_if_exists(working_copy_documents)
+    _add_ecosystem_related_files_if_exists(working_copy_documents, working_copy_root=repo.working_dir)
 
 
 def _get_doc_ecosystem_related_project_files(
-    doc: Document, documents: list[Document], ecosystem: str, commit_rev: str | None, repo: 'Repo | None'
+    doc: Document,
+    documents: list[Document],
+    ecosystem: str,
+    commit_rev: str | None,
+    repo: 'Repo | None',
+    working_copy_root: str | None = None,
 ) -> list[Document]:
     documents_to_add: list[Document] = []
     for ecosystem_project_file in consts.PROJECT_FILES_BY_ECOSYSTEM_MAP.get(ecosystem):
@@ -94,6 +111,9 @@ def _get_doc_ecosystem_related_project_files(
         if not _is_project_file_exists_in_documents(documents, file_to_search):
             if repo:
                 file_content = get_file_content_from_commit_path(repo, commit_rev, file_to_search)
+            elif working_copy_root and is_outside_of_roots(file_to_search, (working_copy_root,)):
+                logger.debug('Skipping a project file outside of the repository: %s', file_to_search)
+                continue
             else:
                 file_content = get_file_content(file_to_search)
 
@@ -119,6 +139,19 @@ def _get_manifest_file_path(document: Document, is_monitor_action: bool, project
     return join_paths(project_path, document.path) if is_monitor_action else document.path
 
 
+def _is_lock_file_outside_of_scan(ctx: typer.Context, lock_file_path: str) -> bool:
+    """Tell whether a lock file that a restore handler read is a symlink that leads outside of the scan."""
+    scan_roots = get_scan_roots_from_context(ctx)
+    if not scan_roots:
+        return False
+
+    absolute_path = _get_manifest_file_path(
+        Document(lock_file_path, None), ctx.obj.get('monitor', False), get_path_from_context(ctx)
+    )
+    # A generated file is already deleted here. It can be legitimately placed outside, in a linked build directory
+    return os.path.isfile(absolute_path) and is_outside_of_roots(absolute_path, scan_roots)
+
+
 def _try_restore_dependencies(
     ctx: typer.Context,
     restore_dependencies: 'BaseRestoreDependencies',
@@ -137,6 +170,12 @@ def _try_restore_dependencies(
             raise FileCollectionError(
                 f'Failed to generate dependencies tree for {document.path} using {type(restore_dependencies).__name__}'
             )
+        return None
+
+    if _is_lock_file_outside_of_scan(ctx, restore_dependencies_document.path):
+        logger.warning(
+            'Skipping a lock file that points outside of the scanned path: %s', restore_dependencies_document.path
+        )
         return None
 
     if restore_dependencies_document.content is None:

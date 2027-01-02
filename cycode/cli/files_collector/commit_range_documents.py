@@ -10,7 +10,7 @@ from cycode.cli.files_collector.repository_documents import (
 )
 from cycode.cli.models import Document
 from cycode.cli.utils.git_proxy import git_proxy
-from cycode.cli.utils.path_utils import get_file_content, get_path_by_os
+from cycode.cli.utils.path_utils import get_file_content, get_path_by_os, is_outside_of_roots
 from cycode.cli.utils.progress_bar import ScanProgressBarSection
 from cycode.logger import get_logger
 
@@ -562,6 +562,10 @@ def get_pre_commit_modified_documents(
             from_ref_documents.append(Document(file_path, file_content))
 
         if os.path.exists(file_path):
+            if is_outside_of_roots(file_path, (repo.working_dir,)):
+                logger.warning('Skipping a symlink that points outside of the repository: %s', file_path)
+                continue
+
             file_content = get_file_content(file_path)
             if file_content:
                 working_copy_documents.append(Document(file_path, file_content))
