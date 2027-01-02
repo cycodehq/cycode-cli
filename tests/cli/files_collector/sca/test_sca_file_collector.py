@@ -127,3 +127,48 @@ class TestPnpmWorkspaceRelatedProjectFiles:
         related = _get_doc_ecosystem_related_project_files(changed, [changed], 'npm', None, None)
 
         assert str(tmp_path / 'pnpm-workspace.yaml') in [document.path for document in related]
+
+
+class TestSymlinksOutsideOfScan:
+    @staticmethod
+    def _restore(root: Path) -> list[Document]:
+        ctx = typer.Context(click.Command('path'), obj={'monitor': False})
+        ctx.params = {'path': str(root)}
+        manifest = root / 'package.json'
+        manifest.write_text('{}')
+        documents = [Document(str(manifest), '{}', absolute_path=str(manifest))]
+        _add_dependencies_tree_documents(ctx, documents)
+        return documents
+
+    @pytest.mark.parametrize('lock_file_name', ['yarn.lock', 'package-lock.json'])
+    def test_lock_file_outside_of_scan_is_not_added(self, tmp_path: Path, lock_file_name: str) -> None:
+        root = tmp_path / 'repo'
+        root.mkdir()
+        (tmp_path / 'outside').write_text('outside')
+        try:
+            (root / lock_file_name).symlink_to('../outside')
+        except OSError:
+            pytest.skip('Symlinks are not supported on this machine')
+
+        assert [document.content for document in self._restore(root)] == ['{}']
+
+    def test_lock_file_inside_of_scan_is_added(self, tmp_path: Path) -> None:
+        (tmp_path / 'yarn.lock').write_text('inside')
+        assert [document.content for document in self._restore(tmp_path)] == ['{}', 'inside']
+
+    def test_related_project_file_outside_of_repository_is_not_added(self, tmp_path: Path) -> None:
+        root = tmp_path / 'repo'
+        root.mkdir()
+        (tmp_path / 'outside').write_text('outside')
+        try:
+            (root / 'package-lock.json').symlink_to('../outside')
+        except OSError:
+            pytest.skip('Symlinks are not supported on this machine')
+
+        manifest = Document(str(root / 'package.json'), '{}')
+        assert (
+            _get_doc_ecosystem_related_project_files(
+                manifest, [manifest], 'npm', None, None, working_copy_root=str(root)
+            )
+            == []
+        )

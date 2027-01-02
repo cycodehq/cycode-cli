@@ -3,6 +3,7 @@ import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
 from io import StringIO
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
@@ -1272,6 +1273,25 @@ class TestGetPreCommitModifiedDocuments:
         mock_progress_bar.set_section_length = Mock()
         mock_progress_bar.update = Mock()
         return mock_progress_bar
+
+    def test_symlink_outside_of_repository_is_not_read(self, tmp_path: Path) -> None:
+        outside_file = tmp_path / 'outside.py'
+        outside_file.write_text('outside')
+
+        with temporary_git_repository() as (temp_dir, repo):
+            try:
+                os.symlink(outside_file, os.path.join(temp_dir, 'link.py'))
+            except OSError:
+                pytest.skip('Symlinks are not supported on this machine')
+            with open(os.path.join(temp_dir, 'app.py'), 'w') as f:
+                f.write('in-repo')
+            repo.git.add(['link.py', 'app.py'])
+
+            _, working_copy_documents, _ = get_pre_commit_modified_documents(
+                progress_bar=self._mock_progress_bar(), progress_bar_section='prepare', repo_path=temp_dir
+            )
+
+        assert [document.content for document in working_copy_documents] == ['in-repo']
 
     def test_default_call_matches_default_arguments(self) -> None:
         """Regression-critical: calling with no base_ref/include_unstaged/paths at all (the exact

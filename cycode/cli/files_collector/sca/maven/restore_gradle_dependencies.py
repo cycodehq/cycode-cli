@@ -10,7 +10,7 @@ from cycode.cli.exceptions.custom_exceptions import FileCollectionError
 from cycode.cli.files_collector.sca.base_restore_dependencies import BaseRestoreDependencies, build_dep_tree_path
 from cycode.cli.files_collector.sca.maven.gradle_sub_projects_report import GradleSubProject, collect_sub_projects
 from cycode.cli.models import Document
-from cycode.cli.utils.path_utils import get_file_content, get_path_from_context
+from cycode.cli.utils.path_utils import get_file_content, get_path_from_context, is_outside_of_roots
 from cycode.cli.utils.shell_executor import shell
 from cycode.logger import get_logger
 
@@ -117,7 +117,7 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
 
             for directory, project_path in self._get_projects_without_build_file(sub_projects).items():
                 # A tree provided by the user wins
-                report = get_file_content(directory / BUILD_GRADLE_DEP_TREE_FILE_NAME) or self._get_report(directory)
+                report = self._get_provided_report(directory) or self._get_report(directory)
                 if report is None:
                     logger.warning(
                         'Failed to generate dependencies tree for Gradle project, %s', {'project': project_path}
@@ -130,6 +130,13 @@ class RestoreGradleDependencies(BaseRestoreDependencies):
                     reports.append(report)
 
         return reports
+
+    def _get_provided_report(self, directory: Path) -> str | None:
+        report_path = directory / BUILD_GRADLE_DEP_TREE_FILE_NAME
+        if is_outside_of_roots(str(report_path), (get_path_from_context(self.ctx) or '.',)):
+            return None
+
+        return get_file_content(report_path)
 
     def _get_projects_without_build_file(self, sub_projects: list[GradleSubProject]) -> dict[Path, str]:
         """Map the directory of each scanned project without a build file to its Gradle project path."""

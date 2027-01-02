@@ -13,7 +13,7 @@ from cycode.cli.files_collector.iac.tf_content_generator import (
 from cycode.cli.files_collector.walk_ignore import walk_ignore
 from cycode.cli.logger import logger
 from cycode.cli.models import Document
-from cycode.cli.utils.path_utils import get_absolute_path, get_file_content
+from cycode.cli.utils.path_utils import get_absolute_path, get_file_content, is_outside_of_roots
 
 if TYPE_CHECKING:
     from cycode.cli.utils.progress_bar import BaseProgressBar, ProgressBarSection
@@ -38,6 +38,15 @@ def _get_all_existing_files_in_directory(
     return files
 
 
+def _is_symlink_outside_of_path(file_path: str, path: str) -> bool:
+    # The walk does not enter symlinked directories, so only a file that is a symlink itself can lead outside
+    if not os.path.islink(file_path) or not is_outside_of_roots(file_path, (path,)):
+        return False
+
+    logger.warning('Skipping a symlink that points outside of the scanned path: %s', file_path)
+    return True
+
+
 def _get_relevant_files_in_path(path: str, *, is_cycodeignore_allowed: bool = True) -> list[str]:
     absolute_path = get_absolute_path(path)
 
@@ -48,7 +57,11 @@ def _get_relevant_files_in_path(path: str, *, is_cycodeignore_allowed: bool = Tr
         return [absolute_path]
 
     file_paths = _get_all_existing_files_in_directory(absolute_path, is_cycodeignore_allowed=is_cycodeignore_allowed)
-    return [file_path for file_path in file_paths if os.path.isfile(file_path)]
+    return [
+        file_path
+        for file_path in file_paths
+        if os.path.isfile(file_path) and not _is_symlink_outside_of_path(file_path, absolute_path)
+    ]
 
 
 def _get_relevant_files(

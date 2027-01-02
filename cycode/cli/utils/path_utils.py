@@ -25,6 +25,12 @@ def is_sub_path(path: str, sub_path: str) -> bool:
         return False
 
 
+def is_outside_of_roots(path: str, roots: tuple[str, ...]) -> bool:
+    """Tell whether the real location of the path, with symlinks resolved, is outside all the roots."""
+    real_path = PurePath(os.path.realpath(path))
+    return not any(real_path.is_relative_to(os.path.realpath(root)) for root in roots)
+
+
 def get_absolute_path(path: str) -> str:
     if path.startswith('~'):
         return os.path.expanduser(path)
