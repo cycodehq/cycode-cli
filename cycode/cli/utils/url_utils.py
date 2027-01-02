@@ -1,63 +1,65 @@
+import re
 from urllib.parse import urlparse, urlunparse
 
 from cycode.logger import get_logger
 
 logger = get_logger('URL Utils')
 
+_SSH_SCHEMES = {'ssh', 'git+ssh', 'ssh+git'}
+# user:password@host/path without a scheme
+_SCHEMELESS_CREDENTIALS_REGEX = re.compile(r'^[^/\\@:]+:[^/\\@]+@')
+
+
+def _sanitize_schemeless_url(url: str) -> str:
+    """Sanitize scp-style URLs (git@host:path), host/path URLs and local paths."""
+    # The fragment is kept because '#' is common in local paths
+    return _SCHEMELESS_CREDENTIALS_REGEX.sub('', url.split('?', maxsplit=1)[0])
+
 
 def sanitize_repository_url(url: str | None) -> str | None:
     """Remove credentials (username, password, tokens) from repository URL.
 
     This function sanitizes repository URLs to prevent sending PAT tokens or other
-    credentials to the API. It handles both HTTP/HTTPS URLs with embedded credentials
-    and SSH URLs (which are returned as-is since they don't contain credentials in the URL).
+    credentials to the API. The query string and the fragment are removed because they can hold tokens
+    and don't identify the repository. The username of SSH URLs is kept because it is part of the address.
 
     Args:
         url: Repository URL that may contain credentials (e.g., https://token@github.com/user/repo.git)
 
     Returns:
-        Sanitized URL without credentials (e.g., https://github.com/user/repo.git), or None if input is None
+        Sanitized URL without credentials (e.g., https://github.com/user/repo.git).
+        None if input is None, or if the URL is malformed and its credentials can't be reliably removed.
 
     Examples:
         >>> sanitize_repository_url('https://token@github.com/user/repo.git')
         'https://github.com/user/repo.git'
-        >>> sanitize_repository_url('https://user:token@github.com/user/repo.git')
+        >>> sanitize_repository_url('https://github.com/user/repo.git?access_token=token')
         'https://github.com/user/repo.git'
+        >>> sanitize_repository_url('ssh://git:password@github.com/user/repo.git')
+        'ssh://git@github.com/user/repo.git'
         >>> sanitize_repository_url('git@github.com:user/repo.git')
         'git@github.com:user/repo.git'
-        >>> sanitize_repository_url(None)
+        >>> sanitize_repository_url('https://user:token@github.com:bad-port/user/repo.git')
         None
     """
     if not url:
         return url
 
-    # Handle SSH URLs - no credentials to remove
-    # ssh:// URLs have the format ssh://git@host/path
-    if url.startswith('ssh://'):
-        return url
-    # git@host:path format (scp-style)
-    if '@' in url and '://' not in url and url.startswith('git@'):
-        return url
+    if '://' not in url:
+        return _sanitize_schemeless_url(url)
 
     try:
         parsed = urlparse(url)
-        # Remove username and password from netloc
-        # Reconstruct URL without credentials
-        sanitized_netloc = parsed.hostname
-        if parsed.port:
-            sanitized_netloc = f'{sanitized_netloc}:{parsed.port}'
+        _ = parsed.port  # raises ValueError when the port is invalid
+    except ValueError:
+        # The error message can hold a part of the credentials, so it must not be logged
+        logger.debug('Failed to parse repository URL, omitting it')
+        return None
 
-        return urlunparse(
-            (
-                parsed.scheme,
-                sanitized_netloc,
-                parsed.path,
-                parsed.params,
-                parsed.query,
-                parsed.fragment,
-            )
-        )
-    except Exception as e:
-        logger.debug('Failed to sanitize repository URL, returning original, %s', {'url': url, 'error': str(e)})
-        # If parsing fails, return original URL to avoid breaking functionality
-        return url
+    user_info, _, host = parsed.netloc.rpartition('@')
+    netloc = host.lower()
+    if user_info and parsed.scheme in _SSH_SCHEMES:
+        username = user_info.split(':', maxsplit=1)[0]
+        netloc = f'{username}@{netloc}'
+
+    return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, '', ''))
